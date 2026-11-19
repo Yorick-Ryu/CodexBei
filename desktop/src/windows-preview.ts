@@ -4,6 +4,7 @@ mockWindows("main");
 const previewParams = new URLSearchParams(location.search);
 const missingClaudeRuntime = previewParams.get("screen") === "claude-runtime-missing";
 const savedClaudeDesktop = previewParams.get("screen") === "claude-saved" || missingClaudeRuntime;
+let openClaudeDesktop = savedClaudeDesktop;
 const installerDownloadFailed = previewParams.get("screen") === "codex-download-failed";
 const missingInstallation = previewParams.get("screen") === "missing" || installerDownloadFailed;
 const previewPlatform = previewParams.get("platform") === "darwin" ? "darwin" : "windows";
@@ -13,7 +14,11 @@ let connection = { apiKey: firstConnection ? "" : "demo-preview-key", hasKey: !f
 const installations = missingInstallation ? [] : [{ id: "preview-desktop", kind: "desktop", runtimeVersion: "0.153.4", appVersion: "26.903.8094.0" }];
 mockIPC(async (cmd, raw) => {
   const args = raw as Record<string, unknown>;
-  if (cmd === "incoming_tool") return savedClaudeDesktop ? "claude-desktop" : null;
+  if (cmd === "incoming_tool") {
+    if (!openClaudeDesktop) return null;
+    openClaudeDesktop = false;
+    return "claude-desktop";
+  }
   if (args.tool === "claude") {
     if (cmd === "claude_desktop_installation") return {
       installed: previewParams.get("screen") !== "claude-missing",

@@ -53,7 +53,11 @@ async function fixture(options = {}) {
       if (cmd === 'incoming_tool') return window.fixtureIncomingTool || null;
       if (args?.tool === 'claude') {
         window.fixtureClaudeCalls.push({ cmd, args });
-        if (cmd === 'claude_desktop_installation') { if (window.fixtureDesktopInstallationError) throw window.fixtureDesktopInstallationError; return { installed: window.fixtureDesktopInstalled !== false, platform: window.fixtureState.platform, runtimeMissing: !!window.fixtureDesktopRuntimeMissing }; }
+        if (cmd === 'claude_desktop_installation') {
+          if (window.fixtureHoldDesktopInstallation) await new Promise(resolve => { window.fixtureReleaseDesktopInstallation = resolve; });
+          if (window.fixtureDesktopInstallationError) throw window.fixtureDesktopInstallationError;
+          return { installed: window.fixtureDesktopInstalled !== false, platform: window.fixtureState.platform, runtimeMissing: !!window.fixtureDesktopRuntimeMissing };
+        }
         if (cmd === 'open_claude_desktop_installer') { window.fixtureDesktopInstallerOpened = true; return null; }
         if (cmd === 'open_claude_desktop_offline_installer') return null;
         if (cmd === 'open_claude_installer') return null;
@@ -1996,6 +2000,44 @@ test('React: Claude Desktop matches ChatGPT field spacing and reserves model fee
     await page.waitForFunction(() => document.getElementById('models-help').textContent.includes('模型获取失败'));
     assert.equal(await page.locator('.desktop-options').evaluate(el => el.getBoundingClientRect().top), optionsTop);
     await page.screenshot({ path: path.join(output, 'claude-desktop-feedback-spacing.png') });
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: Claude Desktop tab checks installation without replacing the form before the result', async () => {
+  const f = await fixture(); const { page } = f;
+  try {
+    const desktopTab = page.getByRole('tab', { name: 'Claude 桌面版', exact: true });
+    const key = page.locator('#desktop-key');
+    const apply = page.getByRole('button', { name: '一键配置', exact: true });
+    const holdDetection = () => page.evaluate(() => {
+      window.fixtureHoldDesktopInstallation = true;
+      window.fixtureReleaseDesktopInstallation = null;
+    });
+    const releaseDetection = (installed) => page.evaluate(installed => {
+      window.fixtureDesktopInstalled = installed;
+      window.fixtureHoldDesktopInstallation = false;
+      window.fixtureReleaseDesktopInstallation();
+    }, installed);
+    await holdDetection();
+    await desktopTab.click();
+    await page.waitForFunction(() => window.fixtureReleaseDesktopInstallation);
+    await key.fill('sk-desktop-fixture-not-real');
+    assert.equal(await apply.isDisabled(), true);
+    assert.equal(await page.locator('.install-card').count(), 0);
+    await releaseDetection(true);
+    await page.waitForFunction(() => document.getElementById('apply')?.disabled === false);
+
+    await page.getByRole('tab', { name: 'Claude Code', exact: true }).click();
+    await holdDetection();
+    await desktopTab.click();
+    await page.waitForFunction(() => window.fixtureReleaseDesktopInstallation);
+    assert.equal(await key.inputValue(), 'sk-desktop-fixture-not-real');
+    assert.equal(await apply.isEnabled(), true);
+    assert.equal(await page.locator('.install-card').count(), 0);
+    await releaseDetection(false);
+    await page.getByRole('heading', { name: '未检测到 Claude 桌面版', exact: true }).waitFor();
+    assert.equal(await key.count(), 0);
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });

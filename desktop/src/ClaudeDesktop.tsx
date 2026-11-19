@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { toolApi, type Connection } from "./api";
+import { incomingTool, toolApi, type Connection } from "./api";
 import { ToolTabs, type AppTool } from "./ToolTabs";
 import { ModelPicker } from "./ModelPicker";
 import { ApiAddressPicker, defaultClaudeAddress } from "./ApiAddressPicker";
@@ -26,9 +26,11 @@ const nativeModels = (models: string[]) => {
 const preferredModel = (models: string[]) => models.filter(name => /claude-sonnet-/.test(name))
   .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0] || models[0] || "";
 export type DesktopDraft = { connection: Connection; models: string[]; modelDiscovery: boolean; context1m: boolean; allowAllWebsites: boolean; expanded: boolean; hasSavedKey: boolean; savedKey: string; addressEdited: boolean };
+export type DesktopInstallation = Awaited<ReturnType<typeof api.claudeDesktopInstallation>>;
 
-export function ClaudeDesktop({ onChangeTool, draftRef }: {
+export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
   onChangeTool: (tool: AppTool) => void; draftRef: MutableRefObject<DesktopDraft | null>;
+  installationRef: MutableRefObject<DesktopInstallation | null>;
 }) {
   const initial = useRef(draftRef.current);
   const [connection, setConnection] = useState<Connection>(initial.current?.connection || { baseUrl: defaultClaudeAddress, apiKey: "", model: "" });
@@ -40,8 +42,8 @@ export function ClaudeDesktop({ onChangeTool, draftRef }: {
   const [context1m, setContext1m] = useState(initial.current?.context1m ?? true);
   const [allowAllWebsites, setAllowAllWebsites] = useState(initial.current?.allowAllWebsites ?? false);
   const [busy, setBusy] = useState(false);
-  const [initializing, setInitializing] = useState(true);
-  const [installation, setInstallation] = useState<Awaited<ReturnType<typeof api.claudeDesktopInstallation>> | null>(null);
+  const [initializing, setInitializing] = useState(!initial.current);
+  const [installation, setInstallation] = useState(installationRef.current);
   const [repairOpening, setRepairOpening] = useState(false);
   const [repairNoticeDismissed, setRepairNoticeDismissed] = useState(false);
   const [installationError, setInstallationError] = useState("");
@@ -70,12 +72,13 @@ export function ClaudeDesktop({ onChangeTool, draftRef }: {
       try {
         const value = await api.claudeDesktopInstallation();
         if (!active) return;
+        installationRef.current = value.installed ? value : null;
         setInstallation(value); setInstallationError("");
         if (value.installed && !value.runtimeMissing) {
           window.clearInterval(timer);
         }
       } catch (error) {
-        if (active) setInstallationError(typeof error === "string" ? error : "无法检测安装状态，请重试。");
+        if (active && !installationRef.current) setInstallationError(typeof error === "string" ? error : "无法检测安装状态，请重试。");
       } finally { checking = false; }
     };
     const onFocus = () => void check();
@@ -83,20 +86,21 @@ export function ClaudeDesktop({ onChangeTool, draftRef }: {
     window.addEventListener("focus", onFocus);
     void check();
     return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", onFocus); };
-  }, [installationRefresh]);
-  useEffect(() => { draftRef.current = { connection, models, modelDiscovery, context1m, allowAllWebsites, expanded, hasSavedKey, savedKey, addressEdited }; }, [connection, models, modelDiscovery, context1m, allowAllWebsites, expanded, hasSavedKey, savedKey, addressEdited, draftRef]);
+  }, [installationRefresh, installationRef]);
   useEffect(() => {
+    if (!initializing) draftRef.current = { connection, models, modelDiscovery, context1m, allowAllWebsites, expanded, hasSavedKey, savedKey, addressEdited };
+  }, [initializing, connection, models, modelDiscovery, context1m, allowAllWebsites, expanded, hasSavedKey, savedKey, addressEdited, draftRef]);
+  useEffect(() => {
+    if (initial.current) return;
     let active = true;
     api.claudeDesktopStatus().then(value => {
       if (!active) return;
-      if (!initial.current) {
-        setHasSavedKey(value.hasKey ?? false);
-        setSavedKey(value.apiKey ?? "");
-        setModels(nativeModels(value.models || []));
-        setConnection(current => ({ ...current, apiKey: value.apiKey ?? "", baseUrl: value.baseUrl || current.baseUrl, model: value.model || current.model }));
-        setModelDiscovery(value.modelDiscovery ?? true); setContext1m(value.context1m ?? true);
-        setAllowAllWebsites(value.allowAllWebsites ?? false);
-      }
+      setHasSavedKey(value.hasKey ?? false);
+      setSavedKey(value.apiKey ?? "");
+      setModels(nativeModels(value.models || []));
+      setConnection(current => ({ ...current, apiKey: value.apiKey ?? "", baseUrl: value.baseUrl || current.baseUrl, model: value.model || current.model }));
+      setModelDiscovery(value.modelDiscovery ?? true); setContext1m(value.context1m ?? true);
+      setAllowAllWebsites(value.allowAllWebsites ?? false);
     }).catch(error => { if (active) setError(typeof error === "string" ? error : "无法读取桌面版状态。"); })
       .finally(() => { if (active) setInitializing(false); });
     return () => { active = false; };
@@ -132,12 +136,19 @@ export function ClaudeDesktop({ onChangeTool, draftRef }: {
     });
   };
   useEffect(() => {
-    const subscription = listen("incoming-changed", () => drainIncoming.current());
-    drainIncoming.current();
-    return () => { void subscription.then(unlisten => unlisten()); };
+    let active = true;
+    const checkIncoming = () => {
+      void incomingTool().then(tool => {
+        if (active && tool === "claude-desktop") drainIncoming.current();
+      }).catch(() => {});
+    };
+    const subscription = listen("incoming-changed", checkIncoming);
+    checkIncoming();
+    return () => { active = false; void subscription.then(unlisten => unlisten()); };
   }, [initializing, installation?.installed]);
   const update = useSoftwareUpdate({ busy, run });
-  const disabled = busy || initializing || !installation?.installed;
+  const disabled = busy || initializing;
+  const canConfigure = !disabled && installation?.installed === true;
   const showRepairNotice = installation?.installed && installation.platform === "windows"
     && installation.runtimeMissing && !repairNoticeDismissed && !error && !message;
   useEffect(() => {
@@ -171,22 +182,20 @@ export function ClaudeDesktop({ onChangeTool, draftRef }: {
     </div></header>
     <div className="content-scroll"><main className="config-main desktop-main">
       <section id="claude-desktop-panel" role="tabpanel" aria-labelledby="claude-desktop-tab">
-        {!installation?.installed ? <div className="config-card install-card">
+        {installation?.installed === false || installationError ? <div className="config-card install-card">
           <div className="install-card-icon"><img src={claude} alt="" /></div>
-          <h2 className="config-title">{installationError ? "无法检测 Claude 桌面版" : installation ? "未检测到 Claude 桌面版" : "正在检测 Claude 桌面版…"}</h2>
-          <p className="install-card-message">{installationError || (installation
-            ? "请先下载安装 Claude 桌面版，完成后开放配置功能。"
-            : "正在检查本机安装状态，请稍候。")}</p>
-          {(installation || installationError) && <div className="install-card-actions">
+          <h2 className="config-title">{installationError ? "无法检测 Claude 桌面版" : "未检测到 Claude 桌面版"}</h2>
+          <p className="install-card-message">{installationError || "请先下载安装 Claude 桌面版，完成后开放配置功能。"}</p>
+          <div className="install-card-actions">
             <button type="button" className="primary install-card-action" disabled={busy}
               onClick={() => void run(() => api.openClaudeDesktopInstaller())}>下载桌面版</button>
             <button type="button" className="secondary install-card-action" disabled={busy}
-              onClick={() => { setInstallationError(""); setInstallation(null); setInstallationRefresh(value => value + 1); }}>重新检测</button>
-          </div>}
+              onClick={() => setInstallationRefresh(value => value + 1)}>重新检测</button>
+          </div>
         </div> :
         <form onSubmit={event => {
           event.preventDefault();
-          if (disabled) return;
+          if (!canConfigure) return;
           void run(async () => {
             let available = models;
             if (!available.length && connection.apiKey.trim()) {
@@ -255,7 +264,7 @@ export function ClaudeDesktop({ onChangeTool, draftRef }: {
                 </div>
               </div></div>
             </div>
-            <div className="action-row"><button id="apply" type="submit" className="primary" disabled={disabled || (!connection.apiKey.trim() && !hasSavedKey)}>{busy ? "处理中…" : "一键配置"}</button></div>
+            <div className="action-row"><button id="apply" type="submit" className="primary" disabled={!canConfigure || (!connection.apiKey.trim() && !hasSavedKey)}>{busy ? "处理中…" : "一键配置"}</button></div>
           </div>
         </form>}
       </section>

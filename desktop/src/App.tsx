@@ -26,7 +26,7 @@ import { VersionPicker } from "./VersionPicker";
 import { CheckIcon, ChevronLeftIcon, CloseIcon, EyeIcon, EyeOffIcon, SettingsIcon } from "./icons";
 import { Modal } from "./Modal";
 import { AppSettings } from "./AppSettings";
-import { ClaudeDesktop, type DesktopDraft } from "./ClaudeDesktop";
+import { ClaudeDesktop, type DesktopDraft, type DesktopInstallation } from "./ClaudeDesktop";
 import { ToolTabs, toolTabs, type AppTool } from "./ToolTabs";
 import { QuotaCard } from "./QuotaCard";
 import { ThemeSelector } from "./ThemeSelector";
@@ -99,6 +99,7 @@ export function App() {
   const drafts = useRef<Partial<Record<Tool, Draft>>>({});
   const [tool, setTool] = useState<AppTool>("codex");
   const desktopDraft = useRef<DesktopDraft | null>(null);
+  const desktopInstallation = useRef<DesktopInstallation | null>(null);
   useEffect(() => {
     let active = true;
     const route = () => { void incomingTool().then(value => { if (active && value) setTool(value); }).catch(() => {}); };
@@ -107,7 +108,7 @@ export function App() {
     return () => { active = false; void subscription.then(unlisten => unlisten()); };
   }, []);
   return tool === "claude-desktop"
-    ? <ClaudeDesktop onChangeTool={setTool} draftRef={desktopDraft} />
+    ? <ClaudeDesktop onChangeTool={setTool} draftRef={desktopDraft} installationRef={desktopInstallation} />
     : <ToolApp key={tool} activeTool={tool} setActiveTool={setTool} drafts={drafts} />;
 }
 
