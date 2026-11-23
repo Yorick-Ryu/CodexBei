@@ -793,10 +793,13 @@ test('React: API address picker offers all four gateways for each tool and still
   const f = await fixture(); const { page } = f;
   const hosts = ['api.beiapi.cn', 'api.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn'];
   try {
-    for (const [tool, settings, field, suffix] of [
-      ['ChatGPT', '#toggle-settings', '#base-url', '/v1'],
-      ['Claude Code', '#toggle-settings', '#base-url', ''],
-      ['Claude 桌面版', '[aria-controls="desktop-settings"]', '#desktop-base-url', ''],
+    await page.evaluate(() => {
+      window.fixtureDesktop = { configured: true, hasKey: true, apiKey: 'sk-desktop-fixture-not-real', baseUrl: 'https://api.beiapi.cn' };
+    });
+    for (const [tool, settings, field, suffix, keyField, savedKey] of [
+      ['ChatGPT', '#toggle-settings', '#base-url', '/v1', '#key', 'sk-saved-fixture-not-real-key'],
+      ['Claude Code', '#toggle-settings', '#base-url', '', '#key', 'sk-claude-fixture-not-real'],
+      ['Claude 桌面版', '[aria-controls="desktop-settings"]', '#desktop-base-url', '', '#desktop-key', 'sk-desktop-fixture-not-real'],
     ]) {
       await page.getByRole('tab', { name: tool, exact: true }).click();
       await page.locator(settings).click();
@@ -811,9 +814,11 @@ test('React: API address picker offers all four gateways for each tool and still
       await address.press('ArrowDown');
       await address.press('Enter');
       assert.equal(await address.inputValue(), addresses[1]);
+      assert.equal(await page.locator(keyField).inputValue(), savedKey);
       await toggle.click();
       await list.getByRole('option', { name: addresses[3], exact: true }).click();
       assert.equal(await address.inputValue(), addresses[3]);
+      assert.equal(await page.locator(keyField).inputValue(), savedKey);
       await toggle.click();
       await list.getByRole('option', { name: addresses[0], exact: true }).waitFor();
       assert.deepEqual(await list.getByRole('option').allTextContents(), addresses);
@@ -825,11 +830,11 @@ test('React: API address picker offers all four gateways for each tool and still
       assert.equal(await address.inputValue(), addresses[0]);
       await address.fill('https://custom.example/gateway');
       assert.equal(await address.inputValue(), 'https://custom.example/gateway');
+      assert.equal(await page.locator(keyField).inputValue(), savedKey);
       assert.equal(await list.getByRole('option', { name: '没有匹配的预设地址' }).getAttribute('aria-disabled'), 'true');
       await address.press('Escape');
       await list.waitFor({ state: 'hidden' });
       if (tool === 'ChatGPT') {
-        assert.equal(await page.locator('#key').inputValue(), '');
         assert.equal(await page.evaluate(() => window.fixtureCalls.includes('configure')), false);
       }
     }
@@ -837,7 +842,7 @@ test('React: API address picker offers all four gateways for each tool and still
   } finally { await f.close(); }
 });
 
-test('React: saved keys load masked, clearing stays empty, and gateway edits do not reuse them', async () => {
+test('React: saved keys load masked, can be cleared, and wait for explicit model refresh after a gateway edit', async () => {
   const f = await fixture(); const { page } = f;
   try {
     assert.equal(await page.locator('#key').inputValue(), 'sk-saved-fixture-not-real-key');
@@ -852,8 +857,14 @@ test('React: saved keys load masked, clearing stays empty, and gateway edits do 
     await page.waitForFunction(() => document.getElementById('key').value.length > 0);
     await page.locator('#toggle-settings').click();
     await page.locator('#base-url').fill('https://another.example/v1');
-    assert.equal(await page.locator('#key').inputValue(), '');
-    assert.equal(await page.locator('#apply').isDisabled(), true);
+    assert.equal(await page.locator('#key').inputValue(), 'sk-saved-fixture-not-real-key');
+    assert.equal(await page.locator('#key').getAttribute('type'), 'password');
+    await page.waitForFunction(() => document.getElementById('models-help').textContent.includes('点击刷新'));
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('models')), false);
+    await page.locator('#refresh-models').click();
+    await page.waitForFunction(() => window.fixtureCalls.includes('models'));
+    await page.getByRole('button', { name: '清空 API 地址', exact: true }).click();
+    assert.equal(await page.locator('#key').inputValue(), 'sk-saved-fixture-not-real-key');
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
   const empty = await fixture({ savedKey: '' });

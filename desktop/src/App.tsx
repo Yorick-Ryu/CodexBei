@@ -201,6 +201,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
   const [modelStatus, setModelStatus] = useState("");
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelRefresh, setModelRefresh] = useState(0);
+  const [allowSavedKeyRefresh, setAllowSavedKeyRefresh] = useState(false);
   const [page, setPage] = useState<"config" | "success" | "history">("config");
   const selectedTool = toolTabs.find(tool => tool.id === activeTool)!;
   const [preview, setPreview] = useState(initialDraft.current?.preview ?? "");
@@ -230,6 +231,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
     setApiKey(data.apiKey || "");
     setVisibleKey(false);
     loadedKey.current = data.apiKey && data.baseUrl ? { value: data.apiKey, baseUrl: formBaseUrl } : null;
+    setAllowSavedKeyRefresh(false);
     setBaseUrl(formBaseUrl);
     setModel(data.model || defaultModel);
     setSpeed(configuredSpeed(data.serviceTier));
@@ -256,12 +258,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
     if (inspection) drafts.current[activeTool] = { apiKey, baseUrl, model, speed, mapping, keep, selectedChannel, expanded, inspection, matching, preview, previewError };
   }, [inspection, activeTool, apiKey, baseUrl, model, speed, mapping, keep, selectedChannel, expanded, matching, preview, previewError, drafts]);
   const changeBaseUrl = (value: string) => {
-    const saved = loadedKey.current;
-    if (saved && apiKey === saved.value && value.trim().replace(/\/+$/, "") !== saved.baseUrl.replace(/\/+$/, "")) {
-      setApiKey("");
-      setVisibleKey(false);
-      loadedKey.current = null;
-    }
+    setAllowSavedKeyRefresh(false);
     setPreviewPending(true);
     setBaseUrl(value);
   };
@@ -521,6 +518,12 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
       setModelStatus("填写密钥后可获取模型列表。");
       return;
     }
+    const saved = loadedKey.current;
+    if (!allowSavedKeyRefresh && saved && apiKey === saved.value &&
+        baseUrl.trim().replace(/\/+$/, "") !== saved.baseUrl.replace(/\/+$/, "")) {
+      setModelStatus("点击刷新可获取新地址的模型列表。");
+      return;
+    }
     if (!matching?.modelClientVersion) {
       setModelStatus("请先选择 ChatGPT 版本。");
       return;
@@ -555,6 +558,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
     inspection?.hasKey,
     matching?.modelClientVersion,
     modelRefresh,
+    allowSavedKeyRefresh,
   ]);
   useEffect(() => {
     if (page === "success") successTitle.current?.focus();
@@ -796,6 +800,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
                                 aria-busy={modelsLoading || busy}
                                 title="刷新可选模型，点击一键配置后保存"
                                 onClick={() => void run(async () => {
+                                  setAllowSavedKeyRefresh(true);
                                   setModelRefresh(v => v + 1);
                                 })}
                               >
