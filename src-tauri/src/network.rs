@@ -193,45 +193,84 @@ mod tests {
         }
     }
     #[test]
-    fn catalog_accepts_http_api_with_https_default_client() {
+    fn catalog_reads_plain_gzip_and_zstd_responses_from_http_api() {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0; 1024];
-            while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
-                let count = stream.read(&mut buffer).unwrap();
-                assert_ne!(count, 0);
-                request.extend_from_slice(&buffer[..count]);
-            }
-            assert!(String::from_utf8(request)
-                .unwrap()
-                .starts_with("GET /v1/models?client_version=0.154.0 HTTP/1.1"));
-            let body = r#"{"models":[{"slug":"gpt-6-astra","visibility":"list","supported_in_api":true}]}"#;
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
-        });
+
+        let json =
+            br#"{"models":[{"slug":"gpt-6-astra","visibility":"list","supported_in_api":true}]}"#;
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(json).unwrap();
+        let responses = [
+            (None, json.to_vec()),
+            (Some("gzip"), gzip.finish().unwrap()),
+            (
+                Some("zstd"),
+                zstd::stream::encode_all(&json[..], 0).unwrap(),
+            ),
+        ];
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let value = runtime
-            .block_on(catalog(
-                &client().unwrap(),
+        let client = client().unwrap();
+        for (encoding, body) in responses {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0; 1024];
+                while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    let count = stream.read(&mut buffer).unwrap();
+                    assert_ne!(count, 0);
+                    request.extend_from_slice(&buffer[..count]);
+                }
+                let request = String::from_utf8(request).unwrap();
+                assert_eq!(
+                    request.lines().next(),
+                    Some("GET /v1/models?client_version=0.154.0 HTTP/1.1")
+                );
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n", body.len()).unwrap();
+                if let Some(encoding) = encoding {
+                    write!(stream, "Content-Encoding: {encoding}\r\n").unwrap();
+                }
+                stream.write_all(b"\r\n").unwrap();
+                stream.write_all(&body).unwrap();
+                request
+            });
+            let result = runtime.block_on(models(
+                &client,
                 crate::config::Connection {
                     base_url: format!("http://{address}/v1"),
                     api_key: "sk-http-test-fixture-only".into(),
                     model: "gpt-6-astra".into(),
                 },
                 "0.154.0",
-            ))
-            .unwrap();
-        server.join().unwrap();
-        assert_eq!(model_list(&value).unwrap(), vec!["gpt-6-astra"]);
+            ));
+            let request = server.join().unwrap();
+            let accepted = request
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("Accept-Encoding")
+                        .then(|| value.trim())
+                })
+                .unwrap_or_default();
+            for coding in ["gzip", "zstd"] {
+                assert!(
+                    accepted.split(',').any(|value| value.trim() == coding),
+                    "Accept-Encoding must advertise {coding}"
+                );
+            }
+            assert_eq!(
+                result.unwrap(),
+                vec!["gpt-6-astra"],
+                "encoding: {encoding:?}"
+            );
+        }
     }
     #[test]
     fn accepts_only_visible_api_models() {
