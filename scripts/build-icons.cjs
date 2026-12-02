@@ -34,7 +34,8 @@ try {
     const windowsSvg = path.join(root, 'desktop/assets/brand/app-icon-windows.svg');
     fs.writeFileSync(windowsSvg, windowsSource);
     const windowsOutput = path.join(temp, 'windows');
-    const sizes = [16, 24, 32, 48, 64, 128, 256];
+    // Tauri decodes the first ICO entry as the default window icon on Windows.
+    const sizes = [256, 16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 96, 128];
     const windows = spawnSync(path.join(root, 'node_modules/.bin/tauri'), ['icon', windowsSvg, '--output', windowsOutput, ...sizes.flatMap(size => ['--png', String(size)])], { cwd: root, stdio: 'inherit' });
     if (windows.status !== 0) throw new Error('Windows 图标生成失败。');
     // Package each raster size directly so the ICO retains its 128px frame too.
