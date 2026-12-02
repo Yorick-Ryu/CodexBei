@@ -210,13 +210,33 @@ fn merge_windows_runtimes(result: &mut Vec<Installation>, runtimes: Vec<Installa
 }
 
 async fn detect() -> Result<Vec<Installation>> {
+    detect_with_runtimes()
+        .await
+        .map(|(installations, _)| installations)
+}
+
+pub(crate) async fn login_runtime() -> Option<PathBuf> {
+    let (_, runtimes) = detect_with_runtimes().await.ok()?;
+    for runtime in runtimes {
+        if command(&runtime, &["login", "--help"])
+            .await
+            .is_ok_and(|help| help.contains("login") && help.contains("status"))
+        {
+            return Some(runtime);
+        }
+    }
+    None
+}
+
+async fn detect_with_runtimes() -> Result<(Vec<Installation>, Vec<PathBuf>)> {
     #[cfg(debug_assertions)]
     if std::env::var_os("CODEXBEI_PREVIEW_NO_CHATGPT").is_some() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     #[cfg(not(windows))]
     let home = dirs::home_dir().unwrap_or_default();
     let mut cli = Vec::<PathBuf>::new();
+    let mut login_runtimes = Vec::new();
     #[cfg(not(windows))]
     let mut apps = Vec::<(PathBuf, Option<String>)>::new();
     #[cfg(windows)]
@@ -308,13 +328,17 @@ async fn detect() -> Result<Vec<Installation>> {
                 let directory = base.join(format!("Programs/{name}"));
                 if directory.join(format!("{name}.exe")).is_file() {
                     let runtime = directory.join("resources/codex.exe");
+                    let runtime_version = command(&runtime, &["--version"])
+                        .await
+                        .ok()
+                        .and_then(|s| parse_version(&s));
+                    if runtime_version.is_some() {
+                        login_runtimes.push(runtime);
+                    }
                     registered_apps.push(Installation {
                         id: format!("desktop:{}", directory.to_string_lossy()),
                         kind: "desktop".into(),
-                        runtime_version: command(&runtime, &["--version"])
-                            .await
-                            .ok()
-                            .and_then(|s| parse_version(&s)),
+                        runtime_version,
                         app_version: None,
                     });
                 }
@@ -334,6 +358,7 @@ async fn detect() -> Result<Vec<Installation>> {
             .ok()
             .and_then(|s| parse_version(&s))
         {
+            login_runtimes.insert(0, file);
             result.push(Installation {
                 id: "cli".into(),
                 kind: "cli".into(),
@@ -384,6 +409,7 @@ async fn detect() -> Result<Vec<Installation>> {
                         .ok()
                         .and_then(|s| parse_version(&s));
                     if runtime_version.is_some() {
+                        login_runtimes.push(path);
                         break;
                     }
                 }
@@ -417,6 +443,9 @@ async fn detect() -> Result<Vec<Installation>> {
             .await
             .ok()
             .and_then(|s| parse_version(&s));
+        if runtime_version.is_some() {
+            login_runtimes.push(file.clone());
+        }
         result.push(Installation {
             id: {
                 use sha2::{Digest, Sha256};
@@ -467,10 +496,13 @@ async fn detect() -> Result<Vec<Installation>> {
                 runtime_version: Some(version),
                 app_version: None,
             });
+            if result.iter().any(|item| item.kind == "desktop") {
+                login_runtimes.push(file);
+            }
         }
         merge_windows_runtimes(&mut result, runtimes);
     }
-    Ok(result)
+    Ok((result, login_runtimes))
 }
 #[derive(Default)]
 pub struct Detector {

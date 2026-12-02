@@ -165,6 +165,7 @@ struct Incoming {
 }
 struct AppState {
     store: Mutex<Store>,
+    official_login: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     claude: Mutex<claude::Store>,
     desktop_root: PathBuf,
     desktop_lock: Mutex<()>,
@@ -240,6 +241,51 @@ fn receive(app: &tauri::AppHandle, text: &str) {
 #[tauri::command]
 fn has_official_login(state: State<AppState>) -> Result<bool> {
     Ok(official_auth::detected(&lock(&state.store)?.selected))
+}
+
+#[tauri::command]
+async fn official_login_status(state: State<'_, AppState>) -> Result<Value> {
+    let revision = lock(&state.store)?.revision()?;
+    let (status, can_login) = official_auth::status(&revision.0, state.test_mode).await;
+    lock(&state.store)?.check_revision(&revision)?;
+    Ok(json!({ "status": status, "canLogin": can_login }))
+}
+
+#[tauri::command]
+async fn login_official(state: State<'_, AppState>) -> Result<bool> {
+    if state.test_mode {
+        return Err("隔离测试环境无法启动官方登录。".into());
+    }
+    let revision = lock(&state.store)?.revision()?;
+    let receiver = {
+        let mut active = lock(&state.official_login)?;
+        if active.is_some() {
+            return Err("Codex 登录正在进行。".into());
+        }
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        *active = Some(sender);
+        receiver
+    };
+    let result = official_auth::login(&revision.0, receiver).await;
+    *lock(&state.official_login)? = None;
+    lock(&state.store)?.check_revision(&revision)?;
+    result
+}
+
+#[tauri::command]
+fn cancel_official_login(state: State<'_, AppState>) -> Result<()> {
+    if let Some(sender) = lock(&state.official_login)?.as_ref() {
+        let _ = sender.send(true);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_codex_desktop(state: State<'_, AppState>) -> Result<()> {
+    if state.test_mode {
+        return Err("隔离测试环境无法打开官方桌面版。".into());
+    }
+    official_auth::open_desktop().await
 }
 
 #[tauri::command]
@@ -814,6 +860,7 @@ pub fn run() {
             let store = Store::new(root, file).map_err(std::io::Error::other)?;
             app.manage(AppState {
                 store: Mutex::new(store),
+                official_login: Mutex::new(None),
                 claude: Mutex::new(claude),
                 desktop_root,
                 desktop_lock: Mutex::new(()),
@@ -841,6 +888,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             inspect,
             has_official_login,
+            official_login_status,
+            login_official,
+            cancel_official_login,
+            open_codex_desktop,
             check,
             update_template,
             choose,

@@ -57,6 +57,7 @@ export type Matching = {
   modelClientVersion: string | null;
 };
 export type Outcome = { canceled?: boolean; warning?: string };
+export type OfficialLoginStatus = { status: "chatgpt" | "apiKey" | "missing"; canLogin: boolean };
 export type DiagnosticReport = {
   schemaVersion: number;
   hasDotEnvProxy: boolean;
@@ -86,6 +87,10 @@ export function toolApi(tool: Tool) {
     invoke<string[]>("models", { apiKey, baseUrl }),
   inspect: () => invoke<Inspection>("inspect"),
   hasOfficialLogin: () => invoke<boolean>("has_official_login"),
+  officialLoginStatus: () => invoke<OfficialLoginStatus>("official_login_status"),
+  loginOfficial: () => invoke<boolean>("login_official"),
+  cancelOfficialLogin: () => invoke<void>("cancel_official_login"),
+  openCodexDesktop: () => invoke<void>("open_codex_desktop"),
   choose: () => invoke<Inspection>("choose"),
   openConfigFile: () => invoke<void>("open_config_file"),
   preview: (baseUrl: string, model: string, keepOfficialLogin: boolean, modelChannel: "api" | "official" | undefined, mapping?: Mapping, speed?: Speed) =>

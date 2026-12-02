@@ -147,6 +147,19 @@ async function fixture(options = {}) {
         if (window.fixtureOfficialLoginError) throw '无法检测官方登录状态，请重试。';
         return window.fixtureOfficialLogin;
       }
+      if (cmd === 'official_login_status') {
+        if (window.fixtureOfficialLoginDelay) await new Promise(resolve => setTimeout(resolve, window.fixtureOfficialLoginDelay));
+        if (window.fixtureOfficialLoginError) throw '无法检测官方登录状态，请重试。';
+        return { status: window.fixtureOfficialLogin ? 'chatgpt' : window.fixtureAuthStatus || 'missing', canLogin: !window.fixtureDesktopOnly };
+      }
+      if (cmd === 'login_official') {
+        if (window.fixtureWaitForLoginCancel) return new Promise(resolve => { window.fixtureResolveLogin = resolve; });
+        if (window.fixtureBrowserLoginError) throw 'Codex 登录未完成。';
+        window.fixtureOfficialLogin = true;
+        return true;
+      }
+      if (cmd === 'cancel_official_login') { window.fixtureResolveLogin(false); return null; }
+      if (cmd === 'open_codex_desktop') return null;
       if (cmd === 'preview') {
         window.fixturePreviewSpeed = args.speed;
         window.fixturePreviewChannel = args.modelChannel ?? null;
@@ -1320,16 +1333,17 @@ test('React: providers switch independently of login preference and preserve its
   } finally { await f.close(); }
 });
 
-test('React: missing official login confirms channel switching without changing login preference', async () => {
+test('React: API key login requires ChatGPT authorization before switching the channel', async () => {
   const f = await fixture({ officialLogin: false }); const { page } = f;
   try {
     const official = page.getByRole('radio', { name: '官方', exact: true });
     const api = page.getByRole('radio', { name: 'API', exact: true });
     const checkbox = page.locator('#keep-official-login');
     const dialog = page.locator('#official-channel-confirm');
+    await page.evaluate(() => { window.fixtureAuthStatus = 'apiKey'; });
     await official.click();
     await dialog.waitFor();
-    assert.match(await dialog.textContent(), /未检测到官方账号/);
+    assert.match(await dialog.textContent(), /Codex 当前使用 API Key 登录/);
     assert.equal(await page.locator('#official-login-confirm[open]').count(), 0);
     assert.equal(await api.isChecked(), true);
     assert.equal(await page.evaluate(() => window.fixtureCalls.includes('switch_channel')), false);
@@ -1343,7 +1357,20 @@ test('React: missing official login confirms channel switching without changing 
     assert.equal(await page.evaluate(() => window.fixtureCalls.includes('switch_channel')), false);
     await official.click();
     await dialog.waitFor();
-    await dialog.getByRole('button', { name: '仍要切换', exact: true }).click();
+    await page.evaluate(() => { window.fixtureWaitForLoginCancel = true; });
+    await dialog.getByRole('button', { name: '登录 ChatGPT 并切换', exact: true }).click();
+    await dialog.getByRole('button', { name: '取消登录', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await api.isChecked(), true);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('switch_channel')), false);
+
+    await page.evaluate(() => { window.fixtureWaitForLoginCancel = false; window.fixtureBrowserLoginError = true; });
+    await official.click();
+    await dialog.getByRole('button', { name: '登录 ChatGPT 并切换', exact: true }).click();
+    await dialog.getByRole('alert').filter({ hasText: '登录未完成' }).waitFor();
+    assert.equal(await api.isChecked(), true);
+    await page.evaluate(() => { window.fixtureBrowserLoginError = false; });
+    await dialog.getByRole('button', { name: '登录 ChatGPT 并切换', exact: true }).click();
     await page.waitForFunction(() => window.fixtureState.modelChannel === 'official' && !document.querySelector('main').dataset.channelUpdating);
     assert.equal(await official.isChecked(), true);
     assert.equal(await checkbox.isChecked(), false);
@@ -1351,9 +1378,28 @@ test('React: missing official login confirms channel switching without changing 
     await api.click();
     await page.waitForFunction(() => window.fixtureState.modelChannel === 'api' && !document.querySelector('main').dataset.channelUpdating);
     assert.equal(await checkbox.isChecked(), false);
-    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(command => command === 'has_official_login').length), 3);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(command => command === 'official_login_status').length), 5);
     assert.equal(await page.evaluate(() => window.fixtureBackups.length), 0);
     assert.equal(await page.evaluate(() => window.fixtureCalls.includes('configure')), false);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: desktop login fallback only switches after a successful recheck', async () => {
+  const f = await fixture({ officialLogin: false }); const { page } = f;
+  try {
+    await page.evaluate(() => { window.fixtureDesktopOnly = true; });
+    await page.getByRole('radio', { name: '官方', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '切换到官方' });
+    await dialog.getByRole('button', { name: '打开官方桌面版', exact: true }).click();
+    await dialog.getByRole('button', { name: '重新检测', exact: true }).click();
+    await dialog.getByRole('alert').filter({ hasText: '仍未检测到 ChatGPT 登录' }).waitFor();
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('switch_channel')), false);
+    await page.evaluate(() => { window.fixtureOfficialLogin = true; });
+    await dialog.getByRole('button', { name: '重新检测', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.getByRole('radio', { name: '官方', exact: true }).isChecked(), true);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('login_official')), false);
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
