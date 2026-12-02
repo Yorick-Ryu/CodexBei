@@ -132,7 +132,6 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
   const [officialLoginConfirmOpen, setOfficialLoginConfirmOpen] = useState(false);
   const [officialLogin, setOfficialLogin] = useState<OfficialLoginStatus | null>(null);
   const [officialLoginRunning, setOfficialLoginRunning] = useState(false);
-  const [desktopLoginOpened, setDesktopLoginOpened] = useState(false);
   const [visibleKey, setVisibleKey] = useState(false);
   const [busy, setBusy] = useState(true);
   const [initializing, setInitializing] = useState(true);
@@ -333,7 +332,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
       else setOfficialLoginConfirmOpen(true);
     }, false, false);
   };
-  const applyChannel = async (channel: "api" | "official") => {
+  const applyChannel = useCallback(async (channel: "api" | "official") => {
     setChannelSwitching(true);
     try {
       try {
@@ -354,13 +353,12 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
     } finally {
       setChannelSwitching(false);
     }
-  };
+  }, [api, apiKey]);
   const switchChannel = (channel: "api" | "official") => {
     void run(async () => {
       if (channel === "official") {
         const login = await api.officialLoginStatus();
         if (login.status !== "chatgpt") {
-          setDesktopLoginOpened(false);
           setOfficialLogin(login);
           return;
         }
@@ -368,16 +366,23 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
       await applyChannel(channel);
     });
   };
-  const finishOfficialSwitch = async () => {
+  const finishOfficialSwitch = useCallback(async (showMissingLogin = false) => {
     const login = await api.officialLoginStatus();
     if (login.status !== "chatgpt") {
       setOfficialLogin(login);
-      setDialogError("当前配置目录仍未检测到 ChatGPT 登录。完成登录后请重新检测。");
+      if (showMissingLogin) setDialogError("当前配置目录仍未检测到 ChatGPT 登录，请重试。");
       return;
     }
     await applyChannel("official");
     setOfficialLogin(null);
-  };
+  }, [api, applyChannel]);
+  const officialLoginDialogOpen = officialLogin !== null;
+  useEffect(() => {
+    if (!officialLoginDialogOpen) return;
+    const checkOnReturn = () => void run(finishOfficialSwitch, true, false);
+    window.addEventListener("focus", checkOnReturn);
+    return () => window.removeEventListener("focus", checkOnReturn);
+  }, [finishOfficialSwitch, officialLoginDialogOpen, run]);
   const loginAndSwitch = () => void run(async () => {
     setOfficialLoginRunning(true);
     try {
@@ -388,7 +393,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
     } finally {
       setOfficialLoginRunning(false);
     }
-    await finishOfficialSwitch();
+    await finishOfficialSwitch(true);
   }, true);
   const switchSpeed = (next: Speed) => {
     if (next === speed) return;
@@ -1207,24 +1212,16 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
       </Modal>
       <Modal id="official-channel-confirm" title="切换到官方"
         descriptionId="official-channel-confirm-description"
-        open={officialLogin !== null} closeDisabled={busy} onClose={() => setOfficialLogin(null)}>
+        open={officialLoginDialogOpen} closeDisabled={busy} onClose={() => setOfficialLogin(null)}>
         <p id="official-channel-confirm-description">
-          {officialLogin?.status === "apiKey" ? "Codex 当前使用 API Key 登录。" : "当前未检测到 ChatGPT 登录。"}
-          {desktopLoginOpened || !officialLogin?.canLogin
-            ? "请在官方桌面版登录 ChatGPT，完成后回到这里重新检测。"
-            : "登录 ChatGPT 后即可切换到官方。"}
+          {officialLogin?.canLogin
+            ? officialLogin.status === "apiKey"
+              ? "Codex 当前使用 API Key 登录，请先登录 ChatGPT。"
+              : "登录 ChatGPT 后即可切换到官方。"
+            : "请在 Codex 桌面版登录，返回后会自动切换。"}
         </p>
-        {officialLogin?.status === "apiKey" && officialLogin.canLogin && !desktopLoginOpened && (
-          <p>开始登录时，Codex 可能清除现有的 API Key 登录。</p>
-        )}
         {officialLoginRunning && <p role="status">请在浏览器完成 ChatGPT 登录。</p>}
         {dialogError && <p role="alert">{dialogError}</p>}
-        {!officialLoginRunning && <div>
-          <button type="button" className="text-button" disabled={busy} onClick={() => void run(async () => {
-            setDesktopLoginOpened(true);
-            await api.openCodexDesktop();
-          }, true)}>打开官方桌面版</button>
-        </div>}
         <div className="modal-actions">
           {officialLoginRunning ? (
             <button type="button" className="secondary" onClick={() => {
@@ -1233,9 +1230,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
           ) : (
             <>
               <button type="button" className="secondary" disabled={busy} onClick={() => setOfficialLogin(null)}>取消</button>
-              <button type="button" className={officialLogin?.canLogin && !desktopLoginOpened ? "secondary" : "primary"}
-                disabled={busy} onClick={() => void run(finishOfficialSwitch, true)}>重新检测</button>
-              {officialLogin?.canLogin && !desktopLoginOpened && (
+              {officialLogin?.canLogin && (
                 <button type="button" className="primary" disabled={busy} onClick={loginAndSwitch}>登录 ChatGPT 并切换</button>
               )}
             </>

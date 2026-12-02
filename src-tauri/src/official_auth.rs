@@ -134,7 +134,7 @@ pub(crate) async fn login(file: &Path, mut cancel: watch::Receiver<bool>) -> con
         _ = cancel.changed() => return Ok(false),
         runtime = versions::login_runtime() => runtime,
     }
-    .ok_or("找不到支持登录的 Codex。请在官方桌面版登录后重新检测。")?;
+    .ok_or("找不到支持登录的 Codex。请在官方桌面版登录后返回 CodexBei。")?;
     let home = file.parent().ok_or("无法定位 Codex 配置目录。")?;
     if !home.exists() {
         config::private_dir(home)?;
@@ -143,7 +143,7 @@ pub(crate) async fn login(file: &Path, mut cancel: watch::Receiver<bool>) -> con
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "无法启动 Codex 登录。请在官方桌面版登录后重新检测。".to_string())?;
+        .map_err(|_| "无法启动 Codex 登录。请在官方桌面版登录后返回 CodexBei。".to_string())?;
     let result = tokio::select! {
         biased;
         _ = cancel.changed() => {
@@ -154,51 +154,9 @@ pub(crate) async fn login(file: &Path, mut cancel: watch::Receiver<bool>) -> con
     };
     match result {
         Ok(Ok(status)) if status.success() => Ok(true),
-        Ok(_) => Err("Codex 登录未完成。请重试，或在官方桌面版登录后重新检测。".into()),
+        Ok(_) => Err("Codex 登录未完成。请重试，或在官方桌面版登录后返回 CodexBei。".into()),
         Err(_) => Err("等待 Codex 登录超时，请重试。".into()),
     }
-}
-
-pub(crate) async fn open_desktop() -> config::Result<()> {
-    #[cfg(target_os = "macos")]
-    for id in ["com.openai.codex", "com.openai.chatgpt"] {
-        if versions::command(Path::new("/usr/bin/open"), &["-b", id])
-            .await
-            .is_ok()
-        {
-            return Ok(());
-        }
-    }
-    #[cfg(windows)]
-    {
-        let script = r#"
-            $ErrorActionPreference = 'Stop'
-            $app = Get-StartApps | Where-Object { $_.AppID -match '^OpenAI\.(Codex|ChatGPT)_[^!]+!' } |
-                Sort-Object -Property AppID -Descending | Select-Object -First 1
-            if ($app) {
-                Start-Process explorer.exe -ArgumentList ('shell:AppsFolder\' + $app.AppID)
-                exit 0
-            }
-            foreach ($name in @('Codex','ChatGPT')) {
-                $file = Join-Path $env:LOCALAPPDATA "Programs\$name\$name.exe"
-                if (Test-Path -LiteralPath $file -PathType Leaf) {
-                    Start-Process -FilePath $file
-                    exit 0
-                }
-            }
-            exit 1
-        "#;
-        if versions::command(
-            Path::new("powershell.exe"),
-            &["-NoProfile", "-NonInteractive", "-Command", script],
-        )
-        .await
-        .is_ok()
-        {
-            return Ok(());
-        }
-    }
-    Err("无法自动打开官方桌面版，请手动打开并登录 ChatGPT。".into())
 }
 
 #[cfg(test)]

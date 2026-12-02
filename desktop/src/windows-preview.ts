@@ -52,7 +52,6 @@ mockIPC(async (cmd, raw) => {
   if (cmd === "quota") return {channel:"api",rows:[{label:"余额",value:"$128.50"},{label:"密钥余额",value:"不限"}],groups:[]};
   if (cmd === "has_official_login") return false;
   if (cmd === "official_login_status") return { status: "missing", canLogin: false };
-  if (cmd === "open_codex_desktop") return null;
   if (cmd === "open_chatgpt_installer" && installerDownloadFailed) {
     throw "无法打开安装入口，请用浏览器访问 https://get.microsoft.com/installer/download/9PLM9XGG6VKS?cid=website_cta_psi";
   }

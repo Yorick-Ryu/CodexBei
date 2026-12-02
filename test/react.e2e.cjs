@@ -159,7 +159,6 @@ async function fixture(options = {}) {
         return true;
       }
       if (cmd === 'cancel_official_login') { window.fixtureResolveLogin(false); return null; }
-      if (cmd === 'open_codex_desktop') return null;
       if (cmd === 'preview') {
         window.fixturePreviewSpeed = args.speed;
         window.fixturePreviewChannel = args.modelChannel ?? null;
@@ -1344,6 +1343,8 @@ test('React: API key login requires ChatGPT authorization before switching the c
     await official.click();
     await dialog.waitFor();
     assert.match(await dialog.textContent(), /Codex 当前使用 API Key 登录/);
+    assert.equal(await dialog.getByRole('button', { name: '重新检测', exact: true }).count(), 0);
+    assert.equal(await dialog.getByRole('button', { name: '打开官方桌面版', exact: true }).count(), 0);
     assert.equal(await page.locator('#official-login-confirm[open]').count(), 0);
     assert.equal(await api.isChecked(), true);
     assert.equal(await page.evaluate(() => window.fixtureCalls.includes('switch_channel')), false);
@@ -1385,18 +1386,21 @@ test('React: API key login requires ChatGPT authorization before switching the c
   } finally { await f.close(); }
 });
 
-test('React: desktop login fallback only switches after a successful recheck', async () => {
+test('React: desktop login fallback rechecks automatically when CodexBei regains focus', async () => {
   const f = await fixture({ officialLogin: false }); const { page } = f;
   try {
     await page.evaluate(() => { window.fixtureDesktopOnly = true; });
     await page.getByRole('radio', { name: '官方', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '切换到官方' });
-    await dialog.getByRole('button', { name: '打开官方桌面版', exact: true }).click();
-    await dialog.getByRole('button', { name: '重新检测', exact: true }).click();
-    await dialog.getByRole('alert').filter({ hasText: '仍未检测到 ChatGPT 登录' }).waitFor();
+    await dialog.getByText('请在 Codex 桌面版登录，返回后会自动切换。', { exact: true }).waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(() => window.fixtureCalls.filter(command => command === 'official_login_status').length === 2);
+    await page.waitForFunction(() => !document.querySelector('#official-channel-confirm .modal-actions button').disabled);
     assert.equal(await page.evaluate(() => window.fixtureCalls.includes('switch_channel')), false);
-    await page.evaluate(() => { window.fixtureOfficialLogin = true; });
-    await dialog.getByRole('button', { name: '重新检测', exact: true }).click();
+    await page.evaluate(() => {
+      window.fixtureOfficialLogin = true;
+      window.dispatchEvent(new Event('focus'));
+    });
     await dialog.waitFor({ state: 'hidden' });
     assert.equal(await page.getByRole('radio', { name: '官方', exact: true }).isChecked(), true);
     assert.equal(await page.evaluate(() => window.fixtureCalls.includes('login_official')), false);

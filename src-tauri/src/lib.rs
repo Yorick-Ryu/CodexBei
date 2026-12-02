@@ -281,14 +281,6 @@ fn cancel_official_login(state: State<'_, AppState>) -> Result<()> {
 }
 
 #[tauri::command]
-async fn open_codex_desktop(state: State<'_, AppState>) -> Result<()> {
-    if state.test_mode {
-        return Err("隔离测试环境无法打开官方桌面版。".into());
-    }
-    official_auth::open_desktop().await
-}
-
-#[tauri::command]
 fn inspect(tool: Option<Tool>, state: State<AppState>) -> Result<Value> {
     if tool == Some(Tool::Claude) {
         let mut value = lock(&state.claude)?.inspect()?;
@@ -891,7 +883,6 @@ pub fn run() {
             official_login_status,
             login_official,
             cancel_official_login,
-            open_codex_desktop,
             check,
             update_template,
             choose,
