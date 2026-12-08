@@ -187,6 +187,13 @@ async fn claude_desktop_installation(state: State<'_, AppState>) -> Result<Value
 }
 
 #[tauri::command]
+async fn repair_claude_desktop_runtime(state: State<'_, AppState>) -> Result<Value> {
+    let isolated = state.desktop_root.join("test-data");
+    claude_desktop_installation::repair_runtime(state.test_mode.then_some(isolated.as_path()))
+        .await
+}
+
+#[tauri::command]
 fn claude_desktop_status(state: State<AppState>) -> Result<Value> {
     let _guard = lock(&state.desktop_lock)?;
     desktop_store(&state)?.inspect()
@@ -907,6 +914,7 @@ pub fn run() {
             open_claude_installer,
             open_claude_desktop_installer,
             open_claude_desktop_offline_installer,
+            repair_claude_desktop_runtime,
             claude_desktop_installation,
             claude_desktop_status,
             configure_claude_desktop,

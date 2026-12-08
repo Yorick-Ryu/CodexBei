@@ -114,6 +114,7 @@ export function toolApi(tool: Tool) {
   openClaudeInstaller: () => invoke<void>("open_claude_installer"),
   openClaudeDesktopInstaller: () => invoke<void>("open_claude_desktop_installer"),
   openClaudeDesktopOfflineInstaller: () => invoke<void>("open_claude_desktop_offline_installer"),
+  repairClaudeDesktopRuntime: () => invoke<{ repaired: boolean; version: string; targets: string[] }>("repair_claude_desktop_runtime"),
   claudeDesktopInstallation: () => invoke<{ installed: boolean; platform: string; runtimeMissing: boolean }>("claude_desktop_installation"),
   claudeDesktopStatus: () => invoke<ClaudeDesktopStatus>("claude_desktop_status"),
   incomingClaudeDesktop: () => invoke<ClaudeDesktopStatus | null>("incoming_claude_desktop"),

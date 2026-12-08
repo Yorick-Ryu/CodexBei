@@ -1511,4 +1511,6 @@ main[data-restoring][data-restore-ready] #apply:disabled { opacity: 1; }
 @media (max-width: 680px) { .brand { font-size: 0; gap: 0; } }
 .desktop-main { max-width: var(--desktop-form-width); margin: 0 auto; width: 100%; }
 .desktop-options { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-block: 6px; }
+.desktop-runtime-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; margin-top: 4px; border-top: 1px solid var(--border); font-size: 12px; }
+.desktop-runtime-status { color: var(--muted); }
 .desktop-error { color: var(--danger); }

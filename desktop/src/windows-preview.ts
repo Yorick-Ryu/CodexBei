@@ -2,8 +2,9 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 mockWindows("main");
 const previewParams = new URLSearchParams(location.search);
-const missingClaudeRuntime = previewParams.get("screen") === "claude-runtime-missing";
-const savedClaudeDesktop = previewParams.get("screen") === "claude-saved" || missingClaudeRuntime;
+const missingClaudeRuntimeParam = previewParams.get("screen") === "claude-runtime-missing";
+let missingClaudeRuntime = missingClaudeRuntimeParam;
+const savedClaudeDesktop = previewParams.get("screen") === "claude-saved" || missingClaudeRuntimeParam;
 let openClaudeDesktop = savedClaudeDesktop;
 const installerDownloadFailed = previewParams.get("screen") === "codex-download-failed";
 const missingInstallation = previewParams.get("screen") === "missing" || installerDownloadFailed;
@@ -29,6 +30,10 @@ mockIPC(async (cmd, raw) => {
       ? { configured: true, hasKey: true, apiKey: "sk-demo-claude-desktop-preview", baseUrl: "https://api.beiapi.cn", model: "claude-sonnet-test", models: ["claude-sonnet-test"] }
       : { configured: false, models: [] };
     if (cmd === "incoming_claude_desktop" || cmd === "open_claude_desktop_offline_installer") return null;
+    if (cmd === "repair_claude_desktop_runtime") {
+      missingClaudeRuntime = false;
+      return { repaired: true, version: "2.1.326", targets: ["C:\\Users\\Example\\AppData\\Local\\Claude-3p\\claude-code\\2.1.326"] };
+    }
     if (cmd === "inspect") return { file: "C:\\Users\\Example\\.claude\\settings.json", testMode: true,
       baseUrl: "https://api.beiapi.cn", model: "claude-sonnet-test", hasKey: true, apiKey: "sk-preview-placeholder",
       modelChannel: "api", keepOfficialLogin: false, platform: "windows" };

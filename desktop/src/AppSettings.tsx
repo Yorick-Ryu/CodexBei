@@ -3,12 +3,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckIcon, ChevronRightIcon, CopyIcon, GearIcon } from "./icons";
 import { api, type DiagnosticReport } from "./api";
 
-export function AppSettings({ baseUrl, theme, isWindows, updateAvailable, updateRow, historyBusy, onOpenHistory }: {
+export function AppSettings({ baseUrl, theme, isWindows, updateAvailable, updateRow, extraRows, historyBusy, onOpenHistory }: {
   baseUrl: string;
   theme: ReactNode;
   isWindows: boolean;
   updateAvailable: boolean;
   updateRow: ReactNode;
+  extraRows?: (close: () => void) => ReactNode;
   historyBusy: boolean;
   onOpenHistory?: () => void;
 }) {
@@ -69,6 +70,7 @@ export function AppSettings({ baseUrl, theme, isWindows, updateAvailable, update
           {isWindows && <button type="button" className="settings-diagnostic-row" onClick={openDiagnostics}>
             <span>问题排查</span><ChevronRightIcon />
           </button>}
+          {extraRows?.(() => setOpen(false))}
           {updateRow}
         </div>
       </div>

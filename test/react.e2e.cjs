@@ -60,6 +60,11 @@ async function fixture(options = {}) {
         }
         if (cmd === 'open_claude_desktop_installer') { window.fixtureDesktopInstallerOpened = true; return null; }
         if (cmd === 'open_claude_desktop_offline_installer') return null;
+        if (cmd === 'repair_claude_desktop_runtime') {
+          if (window.fixtureDesktopRepairError) throw window.fixtureDesktopRepairError;
+          window.fixtureDesktopRuntimeMissing = false;
+          return { repaired: true, version: '2.1.326', targets: ['C:\\Users\\Fixture\\AppData\\Local\\Claude-3p\\claude-code\\2.1.326'] };
+        }
         if (cmd === 'open_claude_installer') return null;
         if (cmd === 'inspect' || cmd === 'choose') return {...window.fixtureClaude};
         if (cmd === 'check') return {installations: [], selection: {mode: 'auto'}, template: {id: 'claude-builtin', version:'1.0.0',digest:'claude-v1'},latestTemplate:null,templateUpdateAvailable:false,offline:false,needsSelection:false,modelClientVersion:'claude'};
@@ -2156,26 +2161,36 @@ test('React: Claude Desktop installation detection errors can be retried and pol
   } finally { await f.close(); }
 });
 
-test('React: Claude Desktop runtime repair leaves configuration available and rechecks on focus', async () => {
+test('React: Claude Desktop runtime repair leaves configuration available and offers permanent entries', async () => {
   const f = await fixture({ platform: 'windows' }); const { page } = f;
   try {
     await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
     const notice = page.locator('.status-region');
     await page.locator('#desktop-key').waitFor();
     assert.equal(await notice.isVisible(), false);
+    // Permanent repair entry in More Settings even before any error is detected.
+    await page.getByRole('button', { name: '更多设置', exact: true }).click();
+    await page.getByText('Claude Code 组件：已就绪', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '重新修复', exact: true }).waitFor();
+    // Automatic detection notice when runtime is missing.
     await page.evaluate(() => { window.fixtureDesktopRuntimeMissing = true; window.dispatchEvent(new Event('focus')); });
     await notice.getByText('检测到 Claude Code 组件缺失', { exact: true }).waitFor();
     await notice.getByText('可能无法正常对话，点击一键修复后重启 Claude。').waitFor();
+    await page.getByText('Claude Code 组件：检测到缺失', { exact: true }).waitFor();
     assert.equal(await notice.evaluate(el => getComputedStyle(el).position), 'fixed');
     assert.equal(await notice.getByRole('button', { name: '复制链接' }).count(), 0);
     await page.locator('#desktop-key').fill('sk-desktop-fixture-not-real');
     assert.equal(await page.getByRole('button', { name: '一键配置' }).isEnabled(), true);
     await notice.getByRole('button', { name: '一键修复' }).click();
-    await page.waitForFunction(() => window.fixtureCalls.includes('open_claude_desktop_offline_installer'));
+    await page.waitForFunction(() => window.fixtureCalls.filter(c => c === 'repair_claude_desktop_runtime').length === 1);
+    await notice.getByText('Claude Code 组件已修复（v2.1.326），请彻底退出并重启 Claude 桌面版。', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.fixtureDesktopConfigured), undefined);
     assert.equal(await page.locator('#desktop-key').inputValue(), 'sk-desktop-fixture-not-real');
-    await page.evaluate(() => { window.fixtureDesktopRuntimeMissing = false; window.dispatchEvent(new Event('focus')); });
-    await notice.waitFor({ state: 'hidden' });
+    await page.getByText('Claude Code 组件：已就绪', { exact: true }).waitFor();
+    // Permanent repair entry in Settings modal.
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await page.getByRole('button', { name: /修复 Claude Code 组件/ }).click();
+    await page.waitForFunction(() => window.fixtureCalls.filter(c => c === 'repair_claude_desktop_runtime').length === 2);
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
