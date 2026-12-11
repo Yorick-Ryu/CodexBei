@@ -36,10 +36,13 @@ export function useSoftwareUpdate({ busy, run }: {
     setPhase("checking");
     setMessage("");
     try {
-      const candidate = await check({ timeout: 15000 }).catch(async () => {
-        githubUpdate.current = await checkGitHubUpdate();
-        return githubUpdate.current;
-      });
+      const candidate = await invoke<ConstructorParameters<typeof Update>[0] | null>("check_mirror_update")
+        .then(metadata => metadata ? new Update(metadata) : null)
+        .catch(() => check({ timeout: 15000 }))
+        .catch(async () => {
+          githubUpdate.current = await checkGitHubUpdate();
+          return githubUpdate.current;
+        });
       if (!mounted.current) { await candidate?.close(); return null; }
       update.current = candidate;
       setNextVersion(candidate?.version || "");
@@ -98,17 +101,31 @@ export function useSoftwareUpdate({ busy, run }: {
               if (total) setProgress(Math.min(100, Math.round(received / total * 100)));
             }, { timeout: 120000 });
           };
-          try {
-            await download(candidate);
-          } catch (failure) {
-            if (candidate === githubUpdate.current || !mounted.current) throw failure;
-            const fallback = await checkGitHubUpdate(candidate.version);
-            if (!fallback) throw failure;
-            if (!mounted.current) { await fallback.close(); return; }
-            await candidate.close().catch(() => {});
-            update.current = githubUpdate.current = candidate = fallback;
-            await download(candidate);
+          const mirrorMetadata = await invoke<ConstructorParameters<typeof Update>[0] | null>(
+            "mirror_release_update", { rid: candidate.rid },
+          ).catch(() => null);
+          const mirror = mirrorMetadata ? new Update(mirrorMetadata) : null;
+          const mirrorDownloaded = mirror && mounted.current && await download(mirror).then(() => true, () => false);
+          if (mirrorDownloaded && mounted.current) {
+            const original = candidate;
+            update.current = candidate = mirror;
+            await original.close().catch(() => {});
+          } else {
+            await mirror?.close().catch(() => {});
+            if (!mounted.current) return;
+            try {
+              await download(candidate);
+            } catch (failure) {
+              if (candidate === githubUpdate.current || !mounted.current) throw failure;
+              const fallback = await checkGitHubUpdate(candidate.version);
+              if (!fallback) throw failure;
+              if (!mounted.current) { await fallback.close(); return; }
+              await candidate.close().catch(() => {});
+              update.current = githubUpdate.current = candidate = fallback;
+              await download(candidate);
+            }
           }
+          if (!mounted.current) return;
           verified = true; // The plugin has verified the package signature.
         }
         setPhase("installing");

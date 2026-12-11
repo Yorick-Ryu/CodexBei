@@ -89,6 +89,10 @@ async function fixture(options = {}) {
       if (cmd === 'measure_api_addresses') return window.fixtureGatewayLatencies ?? {
         'https://api.beiapi.top': 35, 'https://api.novapi.cn': 60, 'https://api.dianapi.cn': 85,
       };
+      if (cmd === 'check_mirror_update') {
+        if (!window.fixtureMirrorCheckAvailable) throw 'network';
+        return window.fixtureUpdate ? { rid: 45, currentVersion: '0.1.0', version: '0.2.0', rawJson: {} } : null;
+      }
       if (cmd === 'plugin:updater|check') {
         if (window.fixtureUpdateCheckError) throw 'network';
         return window.fixtureUpdate ? { rid: 42, currentVersion: '0.1.0', version: '0.2.0', body: '改进更新流程', rawJson: {} } : null;
@@ -97,14 +101,21 @@ async function fixture(options = {}) {
         window.fixtureExpectedGitHubVersion = args.expectedVersion;
         return window.fixtureGitHubUpdate ? { rid: 44, currentVersion: '0.1.0', version: '0.2.0', rawJson: {} } : null;
       }
+      if (cmd === 'mirror_release_update') {
+        return window.fixtureMirrorDownloadAvailable
+          ? { rid: 46, currentVersion: '0.1.0', version: '0.2.0', rawJson: {} }
+          : null;
+      }
       if (cmd === 'plugin:updater|download') {
+        (window.fixtureUpdaterDownloads ||= []).push(args.rid);
         if (window.fixtureManualProgress) {
           window.fixtureProgressEvent = message => args.onEvent.onmessage(message);
           await new Promise(resolve => { window.fixtureFinishDownload = resolve; });
           return 43;
         }
         await new Promise(resolve => setTimeout(resolve, window.fixtureUpdateDelay || 30));
-        if (window.fixtureUpdateDownloadError && args.rid === 42) throw 'signature mismatch';
+        if (window.fixtureUpdateDownloadError && [42, 45].includes(args.rid)) throw 'signature mismatch';
+        if (window.fixtureMirrorDownloadError && args.rid === 46) throw 'signature mismatch';
         return 43;
       }
       if (cmd === 'plugin:updater|install') { if (window.fixtureUpdateInstallError) throw 'permission'; return null; }
@@ -1294,6 +1305,39 @@ for (const failure of ['check', 'download']) {
       ]);
       assert.equal(downloads, failure === 'download' ? 2 : 1);
       assert.equal(expectedVersion, failure === 'download' ? '0.2.0' : undefined);
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
+
+for (const [source, expectedDownloads] of [
+  ['direct', [46]],
+  ['official', [46, 45]],
+  ['github', [46, 45, 44]],
+]) {
+  test(`updater: direct version check downloads through ${source} in priority order`, async () => {
+    const f = await fixture(); const { page } = f;
+    try {
+      await page.evaluate(source => {
+        window.fixtureUpdate = true;
+        window.fixtureMirrorCheckAvailable = true;
+        window.fixtureMirrorDownloadAvailable = true;
+        window.fixtureMirrorDownloadError = source !== 'direct';
+        window.fixtureUpdateDownloadError = source === 'github';
+        window.fixtureGitHubUpdate = true;
+        window.fixtureUpdateRestartError = true;
+      }, source);
+      await openUpdater(page);
+      await page.getByRole('button', { name: '检查更新', exact: true }).click();
+      await page.getByText('重启失败，点击重试').waitFor();
+      const [downloads, usedOfficialCheck, expectedGitHubVersion] = await page.evaluate(() => [
+        window.fixtureUpdaterDownloads,
+        window.fixtureCalls.includes('plugin:updater|check'),
+        window.fixtureExpectedGitHubVersion,
+      ]);
+      assert.deepEqual(downloads, expectedDownloads);
+      assert.equal(usedOfficialCheck, false);
+      assert.equal(expectedGitHubVersion, source === 'github' ? '0.2.0' : undefined);
       assert.deepEqual(f.errors, []);
     } finally { await f.close(); }
   });

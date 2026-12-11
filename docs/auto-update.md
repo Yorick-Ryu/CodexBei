@@ -2,10 +2,11 @@
 
 客户端使用 Tauri 2 Updater。启动 5 秒后及运行期间每 4 小时检查，后台下载并验证签名；准备好后应用名旁出现红点。点击应用名进入“软件更新”，可手动检查或点击“重启更新”。配置、还原等操作进行时禁止安装。下载失败可重试，重启失败不会重复安装。
 
-检查接口：`https://codexbei.beiapi.top/updates/v1/{{target}}/{{arch}}/{{current_version}}`。
-Worker 读取独立 R2 bucket `codexbei-releases` 的 `releases/current.json`。同版本、更低版本或缺少当前平台产物返回 204；存储未初始化或读取失败返回 503。模板更新接口独立保留。
+客户端优先从 `https://codexbei.xiaobeiapi.com/updates/v1/{{target}}/{{arch}}/{{current_version}}` 检查版本，失败后使用 `codexbei.beiapi.top` 上的同一路径。Worker 读取独立 R2 bucket `codexbei-releases` 的 `releases/current.json`。同版本、更低版本或缺少当前平台产物返回 204，存储未初始化或读取失败返回 503。
 
-官网检查失败时，客户端从 [GitHub 的备用清单](https://github.com/Yorick-Ryu/CodexBei/releases/latest/download/latest.json) 检查并下载更新。官网已返回新版本但下载或签名校验失败时，客户端从 GitHub 重新下载同一版本。两个来源使用同一份安装包签名。旧客户端继续访问 `.cn` 更新检查入口，R2 历史清单仍可读取。
+两个版本接口都失败时，客户端从 GitHub 的备用清单检查更新。选定版本后，客户端优先从 `codexbei.xiaobeiapi.com` 的 R2 下载入口获取更新包，并沿用清单提供的签名。下载或签名校验失败时，回到清单提供的包地址。官网更新包也失败时，客户端从 GitHub 对应版本的清单重新下载同一版本。旧客户端继续访问 `.cn` 更新检查入口，R2 历史清单仍可读取。[GitHub 备用清单](https://github.com/Yorick-Ryu/CodexBei/releases/latest/download/latest.json)
+
+在 macOS 上，应用内的 ChatGPT 下载按钮优先打开 `codexbei.xiaobeiapi.com` 上对应 Apple 芯片或 Intel 的 DMG。打开浏览器前探测首选地址，探测失败则打开 `codexbei.beiapi.top` 上的对应文件。
 
 公开下载页：<https://codexbei.beiapi.top/downloads/>。Worker 从 R2 流式返回安装包和更新包，版本地址仍为 `/downloads/<版本>/`，支持 HEAD、ETag 和 Range。下载页、latest 链接及更新接口使用同一份最新版指向；Worker 代码部署不携带安装包，也不改变最新版。线上是否已发布，以更新接口实际响应为准。
 

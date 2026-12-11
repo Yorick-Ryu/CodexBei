@@ -12,7 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 const ERROR: &str = "远端配置格式无效，已保留现有配置。";
-const RESOLVE: &str = "https://codexbei.beiapi.top/config/v1/resolve";
+const RESOLVE_PATH: &str = "/config/v1/resolve";
+const GITHUB_MANIFEST: &str =
+    "https://raw.githubusercontent.com/Yorick-Ryu/CodexBei/main/remote/manifest.json";
 const BINDINGS: [(&str, &str); 4] = [
     ("model", "$model"),
     ("model_providers.custom.base_url", "$base_url"),
@@ -221,6 +223,54 @@ fn matches(template: &Value, request: &Value) -> bool {
             })
     })
 }
+fn resolve_templates(templates: &[Value], release: &Value, request: &Value) -> Value {
+    let mut candidates: Vec<_> = templates
+        .iter()
+        .filter(|t| t["default"] != true && matches(t, request))
+        .collect();
+    candidates.sort_by(|a, b| {
+        Version::parse(b["version"].as_str().unwrap())
+            .unwrap()
+            .cmp(&Version::parse(a["version"].as_str().unwrap()).unwrap())
+    });
+    let template = if candidates.len() > 1 && candidates[0]["version"] == candidates[1]["version"] {
+        &Value::Null
+    } else {
+        candidates
+            .first()
+            .copied()
+            .or_else(|| templates.iter().find(|t| t["default"] == true))
+            .unwrap_or(&Value::Null)
+    };
+    json!({"schemaVersion":1,"release":release,"request":request,"template":template})
+}
+
+fn resolve_github_manifest(manifest: &Value, request: &Value) -> Result<Value> {
+    if !exact(
+        manifest,
+        &["schemaVersion", "release", "publishedAt", "templates"],
+    ) || manifest["schemaVersion"] != 1
+        || !manifest["publishedAt"].is_string()
+    {
+        return fail();
+    }
+    let templates = manifest["templates"]
+        .as_array()
+        .filter(|templates| templates.len() <= 50)
+        .ok_or_else(|| ERROR.to_string())?;
+    if templates.iter().filter(|t| t["default"] == true).count() != 1 {
+        return fail();
+    }
+    let mut identities = HashSet::new();
+    for template in templates {
+        validate(template)?;
+        if !identities.insert((template["id"].as_str(), template["version"].as_str())) {
+            return fail();
+        }
+    }
+    Ok(resolve_templates(templates, &manifest["release"], request))
+}
+
 fn validate_response(value: &Value, request: &Value) -> Result<()> {
     if !exact(value, &["schemaVersion", "release", "request", "template"])
         || value["schemaVersion"] != 1
@@ -324,28 +374,11 @@ impl Service {
         }
     }
     fn bundled(&self, request: &Value) -> Value {
-        let templates = self.bootstrap["templates"].as_array().unwrap();
-        let mut candidates: Vec<_> = templates
-            .iter()
-            .filter(|t| t["default"] != true && matches(t, request))
-            .collect();
-        candidates.sort_by(|a, b| {
-            Version::parse(b["version"].as_str().unwrap())
-                .unwrap()
-                .cmp(&Version::parse(a["version"].as_str().unwrap()).unwrap())
-        });
-        let template =
-            if candidates.len() > 1 && candidates[0]["version"] == candidates[1]["version"] {
-                Value::Null
-            } else {
-                candidates
-                    .first()
-                    .copied()
-                    .or_else(|| templates.iter().find(|t| t["default"] == true))
-                    .cloned()
-                    .unwrap_or(Value::Null)
-            };
-        json!({"schemaVersion":1,"release":self.bootstrap["release"],"request":request,"template":template})
+        resolve_templates(
+            self.bootstrap["templates"].as_array().unwrap(),
+            &self.bootstrap["release"],
+            request,
+        )
     }
     fn save(&self) -> Result<()> {
         config::atomic_write(
@@ -413,6 +446,58 @@ impl Service {
         }
         Ok(())
     }
+    async fn fetch_resolved(
+        &self,
+        origin: &str,
+        timeout: Duration,
+        request: &Value,
+    ) -> Result<Value> {
+        let response = self
+            .client
+            .post(format!("{origin}{RESOLVE_PATH}"))
+            .header("Accept", "application/json")
+            .timeout(timeout)
+            .json(request)
+            .send()
+            .await
+            .map_err(|_| ERROR.to_string())?;
+        let status = response.status().as_u16();
+        if ![200, 404].contains(&status) {
+            return fail();
+        }
+        let value = network::bounded_json(response, 256 * 1024).await?;
+        if value["template"].is_null() != (status == 404) {
+            return fail();
+        }
+        Ok(value)
+    }
+    async fn fetch_github(&self, request: &Value) -> Result<Value> {
+        let response = self
+            .client
+            .get(GITHUB_MANIFEST)
+            .send()
+            .await
+            .map_err(|_| ERROR.to_string())?;
+        if !response.status().is_success() {
+            return fail();
+        }
+        let manifest = network::bounded_json(response, 256 * 1024).await?;
+        resolve_github_manifest(&manifest, request)
+    }
+    async fn refresh_remote(&mut self, request: &Value) -> Result<()> {
+        for (origin, timeout) in [
+            (super::RELEASE_MIRROR, Duration::from_secs(5)),
+            ("https://codexbei.beiapi.top", Duration::from_secs(8)),
+        ] {
+            if let Ok(value) = self.fetch_resolved(origin, timeout, request).await {
+                if self.accept(value, request).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+        let value = self.fetch_github(request).await?;
+        self.accept(value, request)
+    }
     pub async fn refresh(&mut self, request: &Value, force: bool, activate: bool) -> Result<Value> {
         if Self::find(&self.selected, request).is_none() {
             let value = Self::find(&self.cached, request)
@@ -426,30 +511,7 @@ impl Service {
                 .checked
                 .is_none_or(|t| t.elapsed() > Duration::from_secs(300))
         {
-            let fetched: Result<Value> = async {
-                let response = self
-                    .client
-                    .post(RESOLVE)
-                    .header("Accept", "application/json")
-                    .json(request)
-                    .send()
-                    .await
-                    .map_err(|_| ERROR.to_string())?;
-                let status = response.status().as_u16();
-                if ![200, 404].contains(&status) {
-                    return fail();
-                }
-                let value = network::bounded_json(response, 256 * 1024).await?;
-                if value["template"].is_null() != (status == 404) {
-                    return fail();
-                }
-                Ok(value)
-            }
-            .await;
-            self.offline = match fetched {
-                Ok(value) => self.accept(value, request).is_err(),
-                Err(_) => true,
-            };
+            self.offline = self.refresh_remote(request).await.is_err();
             self.checked = Some(Instant::now());
         }
         if activate {
@@ -492,6 +554,22 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn github_manifest_uses_the_same_template_and_checks_as_the_bundled_manifest() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path().join("cache")).unwrap();
+        let mut manifest: Value =
+            serde_json::from_str(include_str!("../../remote/manifest.json")).unwrap();
+        let request =
+            json!({"clientVersion":"0.2.4","targets":[{"kind":"cli","runtimeVersion":"0.159.3"}]});
+        let resolved = resolve_github_manifest(&manifest, &request).unwrap();
+        assert_eq!(resolved, service.bundled(&request));
+        validate_response(&resolved, &request).unwrap();
+
+        manifest["templates"][0]["set"]["preferred_auth_method"] = json!("unsupported");
+        assert!(resolve_github_manifest(&manifest, &request).is_err());
+    }
+
     fn template() -> Value {
         serde_json::from_str::<Value>(include_str!("../../templates/bootstrap.json")).unwrap()
             ["templates"][0]

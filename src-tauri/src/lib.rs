@@ -27,37 +27,116 @@ use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::UpdaterExt;
 
+const RELEASE_MIRROR: &str = "https://codexbei.xiaobeiapi.com";
+
+fn mirrored_update_url(url: &reqwest::Url, version: &str) -> Option<reqwest::Url> {
+    if url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let filename = match url.origin().ascii_serialization().as_str() {
+        "https://codexbei.beiapi.top" | "https://codexbei.beiapi.cn" => {
+            url.path().strip_prefix(&format!("/downloads/{version}/"))?
+        }
+        "https://github.com" => url.path().strip_prefix(&format!(
+            "/Yorick-Ryu/CodexBei/releases/download/v{version}/"
+        ))?,
+        _ => return None,
+    };
+    if filename.is_empty()
+        || !filename
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    {
+        return None;
+    }
+    format!("{RELEASE_MIRROR}/downloads/{version}/{filename}")
+        .parse()
+        .ok()
+}
+
+fn register_update(webview: &tauri::Webview, update: tauri_plugin_updater::Update) -> Value {
+    let mut metadata = json!({
+        "currentVersion": update.current_version,
+        "version": update.version,
+        "body": update.body,
+        "rawJson": update.raw_json,
+    });
+    metadata["rid"] = json!(webview.resources_table().add(update));
+    metadata
+}
+
+#[tauri::command]
+fn mirror_release_update(webview: tauri::Webview, rid: tauri::ResourceId) -> Option<Value> {
+    let update = webview
+        .resources_table()
+        .get::<tauri_plugin_updater::Update>(rid)
+        .ok()?;
+    let download_url = mirrored_update_url(&update.download_url, &update.version)?;
+    let mut mirrored = (*update).clone();
+    mirrored.download_url = download_url;
+    Some(register_update(&webview, mirrored))
+}
+
+#[tauri::command]
+async fn check_mirror_update(
+    webview: tauri::Webview,
+) -> std::result::Result<Option<Value>, String> {
+    check_update_endpoint(
+        &webview,
+        "https://codexbei.xiaobeiapi.com/updates/v1/{{target}}/{{arch}}/{{current_version}}",
+        Duration::from_secs(5),
+        None,
+    )
+    .await
+}
+
 #[tauri::command]
 async fn check_github_update(
     webview: tauri::Webview,
     expected_version: Option<String>,
 ) -> std::result::Result<Option<Value>, String> {
+    let endpoint = match expected_version.as_deref() {
+        Some(version) if versions::valid_version(version) => {
+            format!(
+                "https://github.com/Yorick-Ryu/CodexBei/releases/download/v{version}/latest.json"
+            )
+        }
+        Some(_) => return Err("Invalid update version".into()),
+        None => {
+            "https://github.com/Yorick-Ryu/CodexBei/releases/latest/download/latest.json".into()
+        }
+    };
+    check_update_endpoint(
+        &webview,
+        &endpoint,
+        Duration::from_secs(15),
+        expected_version.as_deref(),
+    )
+    .await
+}
+
+async fn check_update_endpoint(
+    webview: &tauri::Webview,
+    endpoint: &str,
+    timeout: Duration,
+    expected_version: Option<&str>,
+) -> std::result::Result<Option<Value>, String> {
     let updater = webview
         .updater_builder()
-        .endpoints(vec![
-            "https://github.com/Yorick-Ryu/CodexBei/releases/latest/download/latest.json"
-                .parse()
-                .map_err(|_| "Invalid GitHub update endpoint")?,
-        ])
+        .endpoints(vec![endpoint
+            .parse()
+            .map_err(|_| "Invalid update endpoint")?])
         .map_err(|err| err.to_string())?
-        .timeout(Duration::from_secs(15))
+        .timeout(timeout)
         .build()
         .map_err(|err| err.to_string())?;
     let Some(update) = updater.check().await.map_err(|err| err.to_string())? else {
         return Ok(None);
     };
-    let version = update.version.clone();
-    if expected_version.is_some_and(|expected| expected != version) {
+    if expected_version.is_some_and(|expected| expected != update.version) {
         return Ok(None);
     }
-    let mut metadata = json!({
-        "currentVersion": update.current_version,
-        "version": version,
-        "body": update.body,
-        "rawJson": update.raw_json,
-    });
-    metadata["rid"] = json!(webview.resources_table().add(update));
-    Ok(Some(metadata))
+    Ok(Some(register_update(webview, update)))
 }
 
 #[tauri::command]
@@ -89,13 +168,34 @@ async fn open_chatgpt_installer(direct_download: Option<bool>) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         #[cfg(target_arch = "aarch64")]
-        let installer = "https://codexbei.beiapi.top/mirror/arm64/ChatGPT_aarch64.dmg";
+        let path = "/mirror/arm64/ChatGPT_aarch64.dmg";
         #[cfg(target_arch = "x86_64")]
-        let installer = "https://codexbei.beiapi.top/mirror/x64/ChatGPT_x64.dmg";
-        std::process::Command::new("open")
-            .arg(installer)
-            .spawn()
-            .map_err(|_| "无法打开 ChatGPT 下载页面。".to_string())?;
+        let path = "/mirror/x64/ChatGPT_x64.dmg";
+        let preferred = format!("{RELEASE_MIRROR}{path}");
+        let preferred_available = match network::client() {
+            Ok(client) => client
+                .get(&preferred)
+                .header(reqwest::header::RANGE, "bytes=0-0")
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+                .is_ok_and(|response| {
+                    response.status().is_success()
+                        && response
+                            .headers()
+                            .get(reqwest::header::CONTENT_TYPE)
+                            .is_some_and(|content_type| {
+                                content_type == "application/x-apple-diskimage"
+                            })
+                }),
+            Err(_) => false,
+        };
+        let installer = if preferred_available {
+            preferred
+        } else {
+            format!("https://codexbei.beiapi.top{path}")
+        };
+        open_download_page(&installer, "无法打开 ChatGPT 下载页面。")?;
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -106,7 +206,7 @@ async fn open_chatgpt_installer(direct_download: Option<bool>) -> Result<()> {
 
 #[tauri::command]
 fn open_claude_installer() -> Result<()> {
-    open_claude_page(
+    open_download_page(
         "https://code.claude.com/docs/en/setup",
         "无法打开 Claude Code 安装指南。",
     )
@@ -120,7 +220,7 @@ fn open_claude_desktop_installer() -> Result<()> {
         ("windows", _) => "https://claudeapp.agentsmirror.com/latest/win-x64",
         _ => "https://claude.com/download",
     };
-    open_claude_page(
+    open_download_page(
         url,
         &format!("无法打开 Claude 桌面版下载链接，请访问 {url}。"),
     )
@@ -130,13 +230,13 @@ fn open_claude_desktop_installer() -> Result<()> {
 fn open_claude_desktop_offline_installer() -> Result<()> {
     let url = claude_desktop_installation::offline_installer_url()
         .ok_or("Claude 桌面版组件修复目前仅支持 Windows x64 和 ARM64。")?;
-    open_claude_page(
+    open_download_page(
         url,
         &format!("无法打开 Claude 官方离线安装包，请访问 {url}。"),
     )
 }
 
-fn open_claude_page(url: &str, error: &str) -> Result<()> {
+fn open_download_page(url: &str, error: &str) -> Result<()> {
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -932,7 +1032,9 @@ pub fn run() {
             login_official,
             cancel_official_login,
             check,
+            check_mirror_update,
             check_github_update,
+            mirror_release_update,
             measure_api_addresses,
             update_template,
             choose,
@@ -965,4 +1067,26 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("CodexBei failed to start");
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[test]
+    fn mirrors_the_announced_release_path_from_both_update_feeds() {
+        let filename = "CodexBei_0.2.4_aarch64-apple-darwin.app.tar.gz";
+        let expected = format!("{RELEASE_MIRROR}/downloads/0.2.4/{filename}");
+        for prefix in [
+            "https://codexbei.beiapi.top/downloads/0.2.4",
+            "https://github.com/Yorick-Ryu/CodexBei/releases/download/v0.2.4",
+        ] {
+            let original = format!("{prefix}/{filename}").parse().unwrap();
+            assert_eq!(
+                mirrored_update_url(&original, "0.2.4").unwrap().as_str(),
+                expected
+            );
+            assert!(mirrored_update_url(&original, "0.2.5").is_none());
+        }
+    }
 }

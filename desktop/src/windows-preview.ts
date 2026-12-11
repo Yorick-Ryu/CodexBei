@@ -78,6 +78,8 @@ mockIPC(async (cmd, raw) => {
     };
   }
   if (cmd === "plugin:app|version") return "0.1.1-alpha.1";
+  if (cmd === "check_mirror_update") throw "预览使用本地更新数据。";
+  if (cmd === "mirror_release_update") return null;
   if (cmd === "plugin:updater|check") return new URLSearchParams(location.search).get("update") === "available"
     ? { rid: 42, currentVersion: "0.1.1-alpha.1", version: "0.2.0-preview", body: "红点展示用模拟更新，不会下载或安装。", rawJson: {} }
     : null;
