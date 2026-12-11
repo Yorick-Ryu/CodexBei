@@ -873,6 +873,16 @@ pre {
   color: var(--muted);
   font-size: 12px;
 }
+.success-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+.success-actions > button {
+  width: 120px;
+  height: 36px;
+  padding: 0 12px;
+}
 [hidden] {
   display: none !important;
 }
