@@ -57,6 +57,7 @@ mockIPC(async (cmd, raw) => {
   if (cmd === "open_chatgpt_installer" && installerDownloadFailed) {
     throw "无法打开安装入口，请用浏览器访问 https://get.microsoft.com/installer/download/9PLM9XGG6VKS?cid=website_cta_psi";
   }
+  if (cmd === "restart_chatgpt") return null;
   if (cmd === "switch_transport") { supportsWebsockets = args.supportsWebsockets === true; return { changed: true }; }
   if (cmd === "check") return {
     installations, selection: { mode: "auto" }, template: { id: "preview", version: "1.0.0", digest: "preview" },

@@ -131,6 +131,11 @@ async function fixture(options = {}) {
         if (window.fixtureInstallerError) throw window.fixtureInstallerError;
         return null;
       }
+      if (cmd === 'restart_chatgpt') {
+        if (window.fixtureHoldRestart) await new Promise(resolve => { window.fixtureReleaseRestart = resolve; });
+        if (window.fixtureRestartError) throw window.fixtureRestartError;
+        return null;
+      }
       if (cmd === 'open_config_file') {
         if (window.fixtureOpenConfigError) throw window.fixtureOpenConfigError;
         window.fixtureOpenedFile = window.fixtureState.file;
@@ -806,6 +811,45 @@ test('React: themes, compact layouts, private inputs and configure/history flow'
     assert.equal(await page.locator('#keep-official-login').isChecked(), true);
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
+});
+
+test('React: ChatGPT setup can restart the desktop app and retry a failed restart', async () => {
+  const f = await fixture(); const { page } = f;
+  try {
+    await page.locator('#apply').click();
+    const done = page.getByRole('button', { name: '完成', exact: true });
+    const restart = page.getByRole('button', { name: '重启ChatGPT', exact: true });
+    await restart.waitFor();
+    assert.equal(await done.evaluate(button => button.nextElementSibling?.textContent?.trim()), '重启ChatGPT');
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('restart_chatgpt')), false);
+
+    await page.evaluate(() => {
+      window.fixtureHoldRestart = true;
+      window.fixtureRestartError = 'GPT 未退出，请退出 GPT 后重试。';
+    });
+    await restart.click();
+    assert.equal(await page.getByRole('button', { name: '重启中…', exact: true }).isDisabled(), true);
+    assert.equal(await done.isDisabled(), true);
+    await page.evaluate(() => window.fixtureReleaseRestart());
+    await page.getByRole('alert').filter({ hasText: 'GPT 未退出' }).waitFor();
+
+    await page.evaluate(() => {
+      window.fixtureHoldRestart = false;
+      window.fixtureRestartError = '';
+    });
+    await restart.click();
+    await page.getByText('GPT 已重新打开。', { exact: true }).waitFor();
+    await page.locator('#configure').waitFor();
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(cmd => cmd === 'restart_chatgpt').length), 2);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+
+  const cli = await fixture({ cliOnly: true });
+  try {
+    await cli.page.locator('#apply').click();
+    await cli.page.locator('#success-title').waitFor();
+    assert.equal(await cli.page.getByRole('button', { name: '重启ChatGPT', exact: true }).count(), 0);
+  } finally { await cli.close(); }
 });
 
 test('React: API address picker offers the three current gateways for each tool and accepts custom addresses', async () => {
@@ -1938,6 +1982,7 @@ test('React: Claude tab keeps drafts isolated, previews mapping and configures J
     await page.locator('#apply').click();
     await page.getByRole('heading', {name:'配置完成'}).waitFor();
     assert.match(await page.locator('#success').innerText(), /Claude Code.*新会话生效/);
+    assert.equal(await page.getByRole('button', { name: '重启ChatGPT', exact: true }).count(), 0);
     assert.equal(await page.evaluate(() => JSON.stringify(window.fixtureState)), saved);
     assert.equal(await page.evaluate(() => window.fixtureClaude.mapping.opus), 'claude-opus-test');
     await page.locator('#done').click();

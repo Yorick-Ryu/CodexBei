@@ -120,6 +120,7 @@ export function toolApi(tool: Tool) {
   configureClaudeDesktop: (connection: Connection, options: ClaudeDesktopOptions) =>
     invoke<ClaudeDesktopStatus>("configure_claude_desktop", { connection, options }),
   openChatgptInstaller: (directDownload = false) => invoke<void>("open_chatgpt_installer", { directDownload }),
+  restartChatgpt: () => invoke<void>("restart_chatgpt"),
 };
 
 }

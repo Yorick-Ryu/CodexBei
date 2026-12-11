@@ -206,6 +206,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
   const [modelRefresh, setModelRefresh] = useState(0);
   const [allowSavedKeyRefresh, setAllowSavedKeyRefresh] = useState(false);
   const [page, setPage] = useState<"config" | "success" | "history">("config");
+  const [restartingChatgpt, setRestartingChatgpt] = useState(false);
   const selectedTool = toolTabs.find(tool => tool.id === activeTool)!;
   const [preview, setPreview] = useState(initialDraft.current?.preview ?? "");
   const [previewError, setPreviewError] = useState(initialDraft.current?.previewError ?? "");
@@ -630,6 +631,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
   const selectedVersionLabel = selectedVersion ? installationLabel(selectedVersion) : "未检测到已安装版本";
   const hasCli = !!matching?.installations.some(item => item.kind === "cli");
   const hasDesktop = !!matching?.installations.some(item => item.kind === "desktop");
+  const canRestartChatgpt = !isClaude && hasDesktop;
   const missingDesktop = !isClaude && !!matching && !hasDesktop && (inspection?.platform === "windows" || inspection?.platform === "macos");
   const installerLabel = inspection?.platform === "windows" ? "安装桌面版" : "下载桌面版";
   const needsVersionNotice = !!(matching?.needsSelection || (versionPending && !versionOpen));
@@ -687,15 +689,29 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
                       配置完成
                     </h1>
                     <p>
-                      {isClaude ? "Claude Code 配置已保存，新会话生效。" : hasCli && !hasDesktop ? "Codex CLI 配置已保存，新会话生效。" : "请彻底退出并重新打开 ChatGPT，即可开始使用。"}
+                      {isClaude ? "Claude Code 配置已保存，新会话生效。" : hasCli && !hasDesktop ? "Codex CLI 配置已保存，新会话生效。" : "重启 ChatGPT 即可使用。"}
                     </p>
-                    <button
-                      className="primary"
-                      id="done"
-                      onClick={() => setPage("config")}
-                    >
-                      完成
-                    </button>
+                    <div className="success-actions">
+                      <button className={canRestartChatgpt ? "secondary" : "primary"} id="done" disabled={restartingChatgpt} onClick={() => setPage("config")}>
+                        完成
+                      </button>
+                      {canRestartChatgpt && (
+                        <button className="primary" disabled={busy} onClick={() => void run(async () => {
+                          setRestartingChatgpt(true);
+                          try {
+                            await api.restartChatgpt();
+                            setPage("config");
+                            setStatusSuccess(true);
+                            setStatus("GPT 已重新打开。");
+                            setSuccessNoticeId(value => value + 1);
+                          } finally {
+                            setRestartingChatgpt(false);
+                          }
+                        })}>
+                          {restartingChatgpt ? "重启中…" : "重启ChatGPT"}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <form

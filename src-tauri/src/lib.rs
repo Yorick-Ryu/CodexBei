@@ -1,3 +1,4 @@
+mod chatgpt;
 mod claude;
 mod claude_desktop;
 mod claude_desktop_installation;
@@ -102,6 +103,14 @@ async fn open_chatgpt_installer(direct_download: Option<bool>) -> Result<()> {
         return Err("当前系统暂不支持 ChatGPT 桌面版安装。".into());
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn restart_chatgpt(state: State<'_, AppState>) -> Result<()> {
+    if state.test_mode {
+        return Err("隔离测试模式下无法重启本机 GPT。".into());
+    }
+    chatgpt::restart().await
 }
 
 #[tauri::command]
@@ -954,6 +963,7 @@ pub fn run() {
             restore,
             delete_backup,
             open_chatgpt_installer,
+            restart_chatgpt,
             open_claude_installer,
             open_claude_desktop_installer,
             open_claude_desktop_offline_installer,
