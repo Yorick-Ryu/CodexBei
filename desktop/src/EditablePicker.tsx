@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Combobox, ComboboxButton, ComboboxInput, ComboboxOption, ComboboxOptions } from "@headlessui/react";
 import { CheckIcon, CloseIcon } from "./icons";
 
@@ -10,9 +10,14 @@ export type EditablePickerProps = {
   onChange: (value: string) => void;
 };
 
+function PickerOpenEffect({ run }: { run: () => void | (() => void) }) {
+  useEffect(run, [run]);
+  return null;
+}
+
 export function EditablePicker({
   id, label, toggleLabel, helpId, type = "text", clearId, filterOptions = false,
-  value, options, disabled, required = true, onChange,
+  value, options, disabled, required = true, onChange, onOpen, optionDetail,
 }: EditablePickerProps & {
   id: string;
   label: string;
@@ -21,6 +26,8 @@ export function EditablePicker({
   type?: "text" | "url";
   clearId?: string;
   filterOptions?: boolean;
+  onOpen?: () => void | (() => void);
+  optionDetail?: (option: string) => string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -47,9 +54,11 @@ export function EditablePicker({
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
     </ComboboxButton>
     <ComboboxOptions className="select-menu picker-menu" anchor={{ to: "bottom start", gap: 6, padding: 8 }} modal={false} portal aria-label={label}>
+      {onOpen && <PickerOpenEffect run={onOpen} />}
       {choices.map(option => (
-        <ComboboxOption as="div" key={option} value={option} data-testid={`select-option-${option}`} className="select-option">
-          {({ selected }) => <><span>{option}</span>{selected && <CheckIcon />}</>}
+        <ComboboxOption as="div" key={option} value={option} data-testid={`select-option-${option}`} className="select-option"
+          aria-label={optionDetail ? option : undefined} aria-description={optionDetail?.(option)}>
+          {({ selected }) => <><span>{option}</span>{selected && <CheckIcon />}{optionDetail && <small className="picker-option-detail">{optionDetail(option)}</small>}</>}
         </ComboboxOption>
       ))}
       {filterOptions && choices.length === 0 &&

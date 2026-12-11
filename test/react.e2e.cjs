@@ -86,6 +86,9 @@ async function fixture(options = {}) {
         return { changed: !!window.fixtureCatalogChanged, native: !!window.fixtureCatalogNative };
       }
       if (cmd === 'plugin:app|version') return '0.1.0';
+      if (cmd === 'measure_api_addresses') return window.fixtureGatewayLatencies ?? {
+        'https://api.beiapi.top': 35, 'https://api.novapi.cn': 60, 'https://api.dianapi.cn': 85,
+      };
       if (cmd === 'plugin:updater|check') {
         if (window.fixtureUpdateCheckError) throw 'network';
         return window.fixtureUpdate ? { rid: 42, currentVersion: '0.1.0', version: '0.2.0', body: '改进更新流程', rawJson: {} } : null;
@@ -805,12 +808,13 @@ test('React: themes, compact layouts, private inputs and configure/history flow'
   } finally { await f.close(); }
 });
 
-test('React: API address picker offers all four gateways for each tool and still accepts custom addresses', async () => {
-  const f = await fixture(); const { page } = f;
-  const hosts = ['api.beiapi.cn', 'api.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn'];
+test('React: API address picker offers the three current gateways for each tool and accepts custom addresses', async () => {
+  const f = await fixture({ baseUrl: 'https://api.beiapi.top/v1' }); const { page } = f;
+  const hosts = ['api.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn'];
   try {
     await page.evaluate(() => {
-      window.fixtureDesktop = { configured: true, hasKey: true, apiKey: 'sk-desktop-fixture-not-real', baseUrl: 'https://api.beiapi.cn' };
+      window.fixtureClaude.baseUrl = 'https://api.beiapi.top';
+      window.fixtureDesktop = { configured: true, hasKey: true, apiKey: 'sk-desktop-fixture-not-real', baseUrl: 'https://api.beiapi.top' };
     });
     for (const [tool, settings, field, suffix, keyField, savedKey] of [
       ['ChatGPT', '#toggle-settings', '#base-url', '/v1', '#key', 'sk-saved-fixture-not-real-key'],
@@ -822,26 +826,27 @@ test('React: API address picker offers all four gateways for each tool and still
       const address = page.locator(field);
       const toggle = page.getByRole('button', { name: '选择 API 地址', exact: true });
       const list = page.getByRole('listbox');
+      const labels = () => list.getByRole('option').evaluateAll(options => options.map(option => option.getAttribute('aria-label')));
       const addresses = hosts.map(host => `https://${host}${suffix}`);
       await toggle.click();
-      await list.getByRole('option', { name: addresses[3], exact: true }).waitFor({ timeout: 3000 });
-      assert.deepEqual(await list.getByRole('option').allTextContents(), addresses);
+      await list.getByRole('option', { name: addresses[2], exact: true }).waitFor({ timeout: 3000 });
+      assert.deepEqual(await labels(), addresses);
       assert.equal(await list.getByRole('option', { name: addresses[0], exact: true }).getAttribute('aria-selected'), 'true');
       await address.press('ArrowDown');
       await address.press('Enter');
       assert.equal(await address.inputValue(), addresses[1]);
       assert.equal(await page.locator(keyField).inputValue(), savedKey);
       await toggle.click();
-      await list.getByRole('option', { name: addresses[3], exact: true }).click();
-      assert.equal(await address.inputValue(), addresses[3]);
+      await list.getByRole('option', { name: addresses[2], exact: true }).click();
+      assert.equal(await address.inputValue(), addresses[2]);
       assert.equal(await page.locator(keyField).inputValue(), savedKey);
       await toggle.click();
       await list.getByRole('option', { name: addresses[0], exact: true }).waitFor();
-      assert.deepEqual(await list.getByRole('option').allTextContents(), addresses);
+      assert.deepEqual(await labels(), addresses);
       await address.press('Escape');
       await address.fill('beiapi');
-      await list.getByRole('option', { name: addresses[1], exact: true }).waitFor();
-      assert.deepEqual(await list.getByRole('option').allTextContents(), addresses.slice(0, 2));
+      await list.getByRole('option', { name: addresses[0], exact: true }).waitFor();
+      assert.deepEqual(await labels(), addresses.slice(0, 1));
       await list.getByRole('option', { name: addresses[0], exact: true }).click();
       assert.equal(await address.inputValue(), addresses[0]);
       await address.fill('https://custom.example/gateway');
@@ -854,6 +859,46 @@ test('React: API address picker offers all four gateways for each tool and still
         assert.equal(await page.evaluate(() => window.fixtureCalls.includes('configure')), false);
       }
     }
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: one-click API selection prefers BeiAPI and falls back to the fastest reachable gateway', async () => {
+  const f = await fixture({ baseUrl: 'https://api.beiapi.top/v1' }); const { page } = f;
+  try {
+    await page.evaluate(() => {
+      window.fixtureGatewayLatencies = {
+        'https://api.beiapi.top': null, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
+      };
+    });
+    await page.locator('#toggle-settings').click();
+    await page.getByRole('button', { name: '选择 API 地址', exact: true }).click();
+    const list = page.getByRole('listbox');
+    await list.getByText('56 ms').waitFor();
+    assert.deepEqual(await list.getByRole('option').evaluateAll(options => options.map(option => option.getAttribute('aria-label'))), [
+      'https://api.dianapi.cn/v1', 'https://api.novapi.cn/v1', 'https://api.beiapi.top/v1',
+    ]);
+    assert.equal(await list.getByText('不可达', { exact: true }).count(), 1);
+    assert.deepEqual(await list.getByRole('option', { selected: true }).evaluate(option =>
+      Array.from(option.children, child => child.tagName.toLowerCase())), ['span', 'svg', 'small']);
+    assert.equal(await page.locator('#base-url').inputValue(), 'https://api.beiapi.top/v1');
+    await page.keyboard.press('Escape');
+    const choose = page.getByRole('button', { name: '一键选择', exact: true });
+    await choose.click();
+    await page.waitForFunction(() => document.getElementById('base-url').value === 'https://api.dianapi.cn/v1');
+    assert.equal(await page.locator('#key').inputValue(), 'sk-saved-fixture-not-real-key');
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('configure')), false);
+    await page.evaluate(() => { window.fixtureGatewayLatencies = {}; });
+    await choose.click();
+    await page.getByRole('button', { name: '均不可达', exact: true }).waitFor();
+    assert.equal(await page.locator('#base-url').inputValue(), 'https://api.dianapi.cn/v1');
+    await page.evaluate(() => {
+      window.fixtureGatewayLatencies = {
+        'https://api.beiapi.top': 200, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
+      };
+    });
+    await page.getByRole('button', { name: '均不可达', exact: true }).click();
+    await page.waitForFunction(() => document.getElementById('base-url').value === 'https://api.beiapi.top/v1');
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
@@ -894,7 +939,7 @@ test('React: saved keys load masked, can be cleared, and wait for explicit model
 });
 
 test('React: saved third-party Codex gateways default to BeiAPI and retain the saved key', async () => {
-  const defaultBase = 'https://api.beiapi.cn/v1';
+  const defaultBase = 'https://api.beiapi.top/v1';
   const savedKey = 'sk-saved-fixture-not-real-key';
   for (const baseUrl of ['https://sub2api.sen666.com', 'https://api.beiapi.cn.example/v1']) {
     const f = await fixture({ baseUrl });
@@ -911,7 +956,7 @@ test('React: saved third-party Codex gateways default to BeiAPI and retain the s
       assert.equal(await page.evaluate(() => window.fixtureState.apiKey), savedKey);
     } finally { await f.close(); }
   }
-  for (const host of ['api.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn']) {
+  for (const host of ['api.beiapi.cn', 'api.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn']) {
     const baseUrl = `https://${host}/v1`;
     const f = await fixture({ baseUrl });
     try {

@@ -1,5 +1,6 @@
 // Browser-only visual fixture. This module is unreachable in production builds.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { defaultClaudeAddress, defaultCodexAddress } from "./ApiAddressPicker";
 mockWindows("main");
 const previewParams = new URLSearchParams(location.search);
 const missingClaudeRuntime = previewParams.get("screen") === "claude-runtime-missing";
@@ -10,10 +11,11 @@ const missingInstallation = previewParams.get("screen") === "missing" || install
 const previewPlatform = previewParams.get("platform") === "darwin" ? "darwin" : "windows";
 const firstConnection = previewParams.get("screen") === "first" || missingInstallation;
 let supportsWebsockets = firstConnection;
-let connection = { apiKey: firstConnection ? "" : "demo-preview-key", hasKey: !firstConnection, baseUrl: "https://api.beiapi.cn/v1", model: "gpt-6-astra", serviceTier: "default", modelChannel: "api", keepOfficialLogin: false };
+let connection = { apiKey: firstConnection ? "" : "demo-preview-key", hasKey: !firstConnection, baseUrl: defaultCodexAddress, model: "gpt-6-astra", serviceTier: "default", modelChannel: "api", keepOfficialLogin: false };
 const installations = missingInstallation ? [] : [{ id: "preview-desktop", kind: "desktop", runtimeVersion: "0.153.4", appVersion: "26.903.8094.0" }];
 mockIPC(async (cmd, raw) => {
   const args = raw as Record<string, unknown>;
+  if (cmd === "measure_api_addresses") return { [defaultClaudeAddress]: 42, "https://api.novapi.cn": 77, "https://api.dianapi.cn": 127 };
   if (cmd === "incoming_tool") {
     if (!openClaudeDesktop) return null;
     openClaudeDesktop = false;
@@ -26,11 +28,11 @@ mockIPC(async (cmd, raw) => {
       runtimeMissing: missingClaudeRuntime,
     };
     if (cmd === "claude_desktop_status") return savedClaudeDesktop
-      ? { configured: true, hasKey: true, apiKey: "sk-demo-claude-desktop-preview", baseUrl: "https://api.beiapi.cn", model: "claude-sonnet-test", models: ["claude-sonnet-test"] }
+      ? { configured: true, hasKey: true, apiKey: "sk-demo-claude-desktop-preview", baseUrl: defaultClaudeAddress, model: "claude-sonnet-test", models: ["claude-sonnet-test"] }
       : { configured: false, models: [] };
     if (cmd === "incoming_claude_desktop" || cmd === "open_claude_desktop_offline_installer") return null;
     if (cmd === "inspect") return { file: "C:\\Users\\Example\\.claude\\settings.json", testMode: true,
-      baseUrl: "https://api.beiapi.cn", model: "claude-sonnet-test", hasKey: true, apiKey: "sk-preview-placeholder",
+      baseUrl: defaultClaudeAddress, model: "claude-sonnet-test", hasKey: true, apiKey: "sk-preview-placeholder",
       modelChannel: "api", keepOfficialLogin: false, platform: "windows" };
     if (cmd === "check") return { installations: [], selection: { mode: "auto" }, template: {id: "claude-builtin", version: "1.0.0", digest: "claude-v1"}, latestTemplate: null, templateUpdateAvailable: false, offline: false, needsSelection: false, modelClientVersion: "claude" };
     if (cmd === "models") return ["claude-sonnet-test", "claude-opus-test"];
@@ -61,7 +63,7 @@ mockIPC(async (cmd, raw) => {
     latestTemplate: null, templateUpdateAvailable: false, offline: false, needsSelection: false, modelClientVersion: "0.153.4",
   };
   if (cmd === "models") return ["gpt-6-astra"];
-  if (cmd === "preview") return `model_provider = "custom"\nmodel = "${String(args.model)}"\n\n[model_providers.custom]\nbase_url = "https://api.beiapi.cn/v1"\nwire_api = "responses"\nsupports_websockets = ${supportsWebsockets}\nexperimental_bearer_token = "（已隐藏）"`;
+  if (cmd === "preview") return `model_provider = "custom"\nmodel = "${String(args.model)}"\n\n[model_providers.custom]\nbase_url = "${String(args.baseUrl || defaultCodexAddress)}"\nwire_api = "responses"\nsupports_websockets = ${supportsWebsockets}\nexperimental_bearer_token = "（已隐藏）"`;
   if (cmd === "windows_diagnostics") {
     await new Promise(resolve => setTimeout(resolve, 650));
     return {

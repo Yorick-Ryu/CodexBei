@@ -119,6 +119,10 @@
   cursor: pointer;
 }
 .select-option > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-option-detail { color: var(--subtle); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.api-address-row { display: flex; align-items: center; gap: 8px; }
+.api-address-row .picker-control { flex: 1; min-width: 0; }
+.api-address-speed { white-space: nowrap; }
 .select-option[data-focus] { background: var(--hover); }
 .select-option[data-disabled] { color: var(--subtle); cursor: not-allowed; }
 .picker-control input { padding-right: 40px; }
