@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { origin, currentKey, installers, validateSnapshot, handleRelease } = require('../worker/releases.cjs');
+const { origin, legacyOrigin, currentKey, installers, validateSnapshot, handleRelease } = require('../worker/releases.cjs');
 const { digest, contentType } = require('../scripts/lib/release-store.cjs');
 const { prepareUpload, upload, putImmutable, activate, checkDeployment } = require('../scripts/publish-app-release.cjs');
 const { prepare } = require('../scripts/prepare-app-release.cjs');
@@ -11,7 +11,7 @@ const { prepare } = require('../scripts/prepare-app-release.cjs');
 function fixture(version = '0.1.5') {
   const source = fs.mkdtempSync(path.join(os.tmpdir(), 'codexbei-r2-test-'));
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'codexbei-r2-stage-'));
-  const targets = { 'darwin-aarch64': `CodexBei_${version}_arm.app.tar.gz`, 'darwin-x86_64': `CodexBei_${version}_intel.app.tar.gz`,
+  const targets = { 'darwin-aarch64': `CodexBei_${version}_aarch64-apple-darwin.app.tar.gz`, 'darwin-x86_64': `CodexBei_${version}_x86_64-apple-darwin.app.tar.gz`,
     'windows-x86_64': `CodexBei_${version}_x64-setup.exe`, 'windows-aarch64': `CodexBei_${version}_arm64-setup.exe` };
   const write = (name, bytes) => fs.writeFileSync(path.join(source, name), bytes);
   for (const name of installers(version)) write(name, `installer-${name}`);
@@ -133,6 +133,41 @@ test('release HTTP: latest links and updater use the same pointer; direct old UR
     assert.equal((await handleRelease(request('/updates/v1/darwin/aarch64/0.1.4'), s.bucket)).status, 503);
     assert.equal((await handleRelease(request('/downloads/0.1.4/CodexBei_0.1.4_x64-setup.exe'), s.bucket)).status, 200);
   } finally { old.close(); next.close(); }
+});
+
+test('legacy release snapshots serve signed update URLs on the new host', async () => {
+  const f = fixture(), s = storage();
+  try {
+    const snapshot = f.prepared.snapshot;
+    for (const artifact of Object.values(snapshot.release.platforms)) artifact.url = artifact.url.replace(origin, legacyOrigin);
+    validateSnapshot(snapshot);
+    s.objects.set(currentKey, Buffer.from(JSON.stringify(snapshot)));
+    for (const host of [origin, legacyOrigin]) {
+      const result = await handleRelease(new Request(host + '/updates/v1/darwin/aarch64/0.1.4'), s.bucket);
+      const { url, signature } = await result.json();
+      const expected = snapshot.release.platforms['darwin-aarch64'];
+      assert.equal(result.status, 200);
+      assert.equal(url, expected.url.replace(legacyOrigin, origin));
+      assert.equal(signature, expected.signature);
+    }
+  } finally { f.close(); }
+});
+
+test('GitHub update manifest pins all four packages to the release tag and keeps their signatures', () => {
+  const { prepareGitHubUpdate } = require('../scripts/prepare-github-update.cjs');
+  const f = fixture();
+  try {
+    const { release } = f.prepared.snapshot;
+    const manifest = prepareGitHubUpdate(release);
+    for (const [platform, artifact] of Object.entries(release.platforms)) {
+      assert.deepEqual(manifest.platforms[platform], {
+        url: 'https://github.com/Yorick-Ryu/CodexBei/releases/download/v0.1.5/' + path.basename(artifact.url),
+        signature: artifact.signature,
+      });
+    }
+    delete release.platforms['darwin-aarch64'];
+    assert.throws(() => prepareGitHubUpdate(release), /four signed platforms/);
+  } finally { f.close(); }
 });
 
 test('release HTTP: binary downloads support HEAD, conditional requests and byte ranges', async () => {

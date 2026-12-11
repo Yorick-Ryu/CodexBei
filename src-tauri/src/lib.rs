@@ -25,6 +25,40 @@ use std::{
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_updater::UpdaterExt;
+
+#[tauri::command]
+async fn check_github_update(
+    webview: tauri::Webview,
+    expected_version: Option<String>,
+) -> std::result::Result<Option<Value>, String> {
+    let updater = webview
+        .updater_builder()
+        .endpoints(vec![
+            "https://github.com/Yorick-Ryu/CodexBei/releases/latest/download/latest.json"
+                .parse()
+                .map_err(|_| "Invalid GitHub update endpoint")?,
+        ])
+        .map_err(|err| err.to_string())?
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|err| err.to_string())?;
+    let Some(update) = updater.check().await.map_err(|err| err.to_string())? else {
+        return Ok(None);
+    };
+    let version = update.version.clone();
+    if expected_version.is_some_and(|expected| expected != version) {
+        return Ok(None);
+    }
+    let mut metadata = json!({
+        "currentVersion": update.current_version,
+        "version": version,
+        "body": update.body,
+        "rawJson": update.raw_json,
+    });
+    metadata["rid"] = json!(webview.resources_table().add(update));
+    Ok(Some(metadata))
+}
 
 #[tauri::command]
 async fn open_config_file(tool: Option<Tool>, state: State<'_, AppState>) -> Result<()> {
@@ -55,9 +89,9 @@ async fn open_chatgpt_installer(direct_download: Option<bool>) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         #[cfg(target_arch = "aarch64")]
-        let installer = "https://codexbei.beiapi.cn/mirror/arm64/ChatGPT_aarch64.dmg";
+        let installer = "https://codexbei.beiapi.top/mirror/arm64/ChatGPT_aarch64.dmg";
         #[cfg(target_arch = "x86_64")]
-        let installer = "https://codexbei.beiapi.cn/mirror/x64/ChatGPT_x64.dmg";
+        let installer = "https://codexbei.beiapi.top/mirror/x64/ChatGPT_x64.dmg";
         std::process::Command::new("open")
             .arg(installer)
             .spawn()
@@ -884,6 +918,7 @@ pub fn run() {
             login_official,
             cancel_official_login,
             check,
+            check_github_update,
             update_template,
             choose,
             open_config_file,

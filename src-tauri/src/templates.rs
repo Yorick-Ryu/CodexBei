@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 const ERROR: &str = "远端配置格式无效，已保留现有配置。";
-const RESOLVE: &str = "https://codexbei.beiapi.cn/config/v1/resolve";
+const RESOLVE: &str = "https://codexbei.beiapi.top/config/v1/resolve";
 const BINDINGS: [(&str, &str); 4] = [
     ("model", "$model"),
     ("model_providers.custom.base_url", "$base_url"),

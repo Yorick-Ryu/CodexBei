@@ -3,9 +3,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { prepare } = require('./prepare-app-release.cjs');
+const { origin } = require('../worker/releases.cjs');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function stage(source, destination) {
-  const release = prepare(source, 'https://codexbei.beiapi.cn/downloads/', '');
+  const release = prepare(source, `${origin}/downloads/`, '');
   if (Object.keys(release.platforms).length !== 4) throw Error('All four signed platforms are required');
   const version = release.version;
   const installers = [

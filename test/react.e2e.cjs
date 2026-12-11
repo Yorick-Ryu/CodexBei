@@ -90,6 +90,10 @@ async function fixture(options = {}) {
         if (window.fixtureUpdateCheckError) throw 'network';
         return window.fixtureUpdate ? { rid: 42, currentVersion: '0.1.0', version: '0.2.0', body: '改进更新流程', rawJson: {} } : null;
       }
+      if (cmd === 'check_github_update') {
+        window.fixtureExpectedGitHubVersion = args.expectedVersion;
+        return window.fixtureGitHubUpdate ? { rid: 44, currentVersion: '0.1.0', version: '0.2.0', rawJson: {} } : null;
+      }
       if (cmd === 'plugin:updater|download') {
         if (window.fixtureManualProgress) {
           window.fixtureProgressEvent = message => args.onEvent.onmessage(message);
@@ -97,7 +101,7 @@ async function fixture(options = {}) {
           return 43;
         }
         await new Promise(resolve => setTimeout(resolve, window.fixtureUpdateDelay || 30));
-        if (window.fixtureUpdateDownloadError) throw 'signature mismatch';
+        if (window.fixtureUpdateDownloadError && args.rid === 42) throw 'signature mismatch';
         return 43;
       }
       if (cmd === 'plugin:updater|install') { if (window.fixtureUpdateInstallError) throw 'permission'; return null; }
@@ -1224,6 +1228,32 @@ test('updater: inline download persists after closing settings; install and rest
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
+
+for (const failure of ['check', 'download']) {
+  test(`updater: GitHub replaces a failed official ${failure}`, async () => {
+    const f = await fixture(); const { page } = f;
+    try {
+      await page.evaluate(phase => {
+        window.fixtureUpdate = true;
+        window.fixtureGitHubUpdate = true;
+        window.fixtureUpdateCheckError = phase === 'check';
+        window.fixtureUpdateDownloadError = phase === 'download';
+        window.fixtureUpdateRestartError = true;
+      }, failure);
+      await openUpdater(page);
+      await page.getByRole('button', { name: '检查更新', exact: true }).click();
+      await page.getByText('重启失败，点击重试').waitFor();
+      const [downloads, expectedVersion] = await page.evaluate(() => [
+        window.fixtureCalls.filter(call => call === 'plugin:updater|download').length,
+        window.fixtureExpectedGitHubVersion,
+      ]);
+      assert.equal(downloads, failure === 'download' ? 2 : 1);
+      assert.equal(expectedVersion, failure === 'download' ? '0.2.0' : undefined);
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
+
 test('updater: background discovery only shows dots until user clicks', async () => {
   const f = await fixture(); const { page } = f;
   try {
@@ -1708,10 +1738,12 @@ test('updater: discovery shows stable red dots on settings and update row before
 test('updater: percentage changes keep progress ring, status and versions stationary', async () => {
   const f = await fixture(); const { page } = f;
   try {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.evaluate(() => { window.fixtureUpdate = true; window.fixtureManualProgress = true; });
     await openUpdater(page);
     await page.getByRole('button', { name: '检查更新', exact: true }).click();
     await page.getByRole('progressbar', { name: '更新进度' }).waitFor();
+    await page.waitForFunction(() => typeof window.fixtureProgressEvent === 'function');
     const geometry = () => page.locator('.settings-row-tail').evaluate(el =>
       ['.update-ring', '.settings-update-status', '.update-percentage', '.settings-update-versions'].map(selector => {
         const r = el.querySelector(selector).getBoundingClientRect();

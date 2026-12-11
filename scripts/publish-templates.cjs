@@ -5,6 +5,7 @@ const { spawnSync } = require('node:child_process');
 const { validateManifest } = require('../worker/lib/template-policy.cjs');
 const { resolveResponse } = require('../worker/lib/version-request.cjs');
 const { validateAppRelease } = require('../worker/updates.cjs');
+const { origin } = require('../worker/releases.cjs');
 const { createStore } = require('./lib/release-store.cjs');
 const { checkDeployment } = require('./publish-app-release.cjs');
 const root = path.resolve(__dirname, '..');
@@ -71,7 +72,7 @@ async function main() {
     for (let attempt = 0; attempt < 4; attempt++) {
       if (attempt) await new Promise((resolve) => setTimeout(resolve, 2000));
       try {
-        const response = await fetch('https://codexbei.beiapi.cn/config/v1/resolve', {
+        const response = await fetch(`${origin}/config/v1/resolve`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), redirect: 'error', signal: AbortSignal.timeout(10000),
         });
         const actual = await response.json();

@@ -1,10 +1,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { handleUpdate, validateAppRelease } = require('../worker/updates.cjs');
-const request = (version = '0.1.0', platform = 'darwin/aarch64') => new Request(`https://codexbei.beiapi.cn/updates/v1/${platform}/${version}`);
+const request = (version = '0.1.0', platform = 'darwin/aarch64') => new Request(`https://codexbei.beiapi.top/updates/v1/${platform}/${version}`);
 const release = {
   version: '0.2.0', notes: '修复与改进', pub_date: '2026-09-08T00:00:00Z',
-  platforms: { 'darwin-aarch64': { url: 'https://codexbei.beiapi.cn/downloads/CodexBei.app.tar.gz', signature: 'A'.repeat(200) } },
+  platforms: { 'darwin-aarch64': { url: 'https://codexbei.beiapi.top/downloads/CodexBei.app.tar.gz', signature: 'A'.repeat(200) } },
 };
 test('updater: unpublished, equal, older and missing platform return 204', () => {
   for (const [req, feed] of [[request(), null], [request('0.2.0'), release], [request('1.0.0'), release], [request('0.1.0', 'windows/x86_64'), release]]) {

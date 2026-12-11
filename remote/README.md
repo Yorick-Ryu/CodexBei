@@ -1,6 +1,6 @@
 # CodexBei 远端模板
 
-发布源是 [manifest.json](manifest.json)，随 `codexbei-config` Cloudflare Worker 打包发布，不依赖 R2 或 KV。接口为 `POST https://codexbei.beiapi.cn/config/v1/resolve`。发布是否成功以 HTTPS 实际返回的 `release` 为准。
+发布源是 [manifest.json](manifest.json)，随 `codexbei-config` Cloudflare Worker 打包发布，不依赖 R2 或 KV。客户端接口为 `POST https://codexbei.beiapi.top/config/v1/resolve`。新域名通过 BeiAPI 主机的 Nginx 转发到既有 `.cn` Worker Route。发布是否成功以 HTTPS 实际返回的 `release` 为准。
 
 同一个 Worker 还提供应用下载和自动更新，见 [应用自动更新](../docs/auto-update.md)。安装包、下载页及最新版指向独立存放在 R2，代码部署不读取 `dist-downloads`。首次上线新存储前必须完成历史文件迁移，步骤见该文档。
 

@@ -1,11 +1,19 @@
 // @refresh reset
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { check, type Update } from "@tauri-apps/plugin-updater";
+import { invoke } from "@tauri-apps/api/core";
+import { check, Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { ArrowRightIcon } from "./icons";
 
 type Phase = "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "installed" | "restarting" | "error";
+
+async function checkGitHubUpdate(expectedVersion?: string) {
+  const metadata = await invoke<ConstructorParameters<typeof Update>[0] | null>(
+    "check_github_update", { expectedVersion },
+  );
+  return metadata ? new Update(metadata) : null;
+}
 
 export function useSoftwareUpdate({ busy, run }: {
   busy: boolean;
@@ -17,6 +25,7 @@ export function useSoftwareUpdate({ busy, run }: {
   const [nextVersion, setNextVersion] = useState("");
   const [progress, setProgress] = useState<number>();
   const update = useRef<Update | null>(null);
+  const githubUpdate = useRef<Update | null>(null);
   const pending = useRef(false);
   const installed = useRef(false);
   const mounted = useRef(true);
@@ -27,7 +36,10 @@ export function useSoftwareUpdate({ busy, run }: {
     setPhase("checking");
     setMessage("");
     try {
-      const candidate = await check({ timeout: 15000 });
+      const candidate = await check({ timeout: 15000 }).catch(async () => {
+        githubUpdate.current = await checkGitHubUpdate();
+        return githubUpdate.current;
+      });
       if (!mounted.current) { await candidate?.close(); return null; }
       update.current = candidate;
       setNextVersion(candidate?.version || "");
@@ -68,21 +80,35 @@ export function useSoftwareUpdate({ busy, run }: {
         finally { pending.current = false; }
         return;
       }
-      const candidate = update.current || await checkNow();
+      let candidate = update.current || await checkNow();
       if (!candidate) return;
       pending.current = true;
       let verified = phase === "ready";
       try {
         if (!verified) {
-          setPhase("downloading"); setMessage(""); setProgress(undefined);
-          let received = 0;
-          let total = 0;
-          await candidate.download(event => {
-            if (!mounted.current) return;
-            if (event.event === "Started") total = event.data.contentLength || 0;
-            if (event.event === "Progress") received += event.data.chunkLength;
-            if (total) setProgress(Math.min(100, Math.round(received / total * 100)));
-          }, { timeout: 120000 });
+          setPhase("downloading"); setMessage("");
+          const download = (source: Update) => {
+            let received = 0;
+            let total = 0;
+            setProgress(undefined);
+            return source.download(event => {
+              if (!mounted.current) return;
+              if (event.event === "Started") total = event.data.contentLength || 0;
+              if (event.event === "Progress") received += event.data.chunkLength;
+              if (total) setProgress(Math.min(100, Math.round(received / total * 100)));
+            }, { timeout: 120000 });
+          };
+          try {
+            await download(candidate);
+          } catch (failure) {
+            if (candidate === githubUpdate.current || !mounted.current) throw failure;
+            const fallback = await checkGitHubUpdate(candidate.version);
+            if (!fallback) throw failure;
+            if (!mounted.current) { await fallback.close(); return; }
+            await candidate.close().catch(() => {});
+            update.current = githubUpdate.current = candidate = fallback;
+            await download(candidate);
+          }
           verified = true; // The plugin has verified the package signature.
         }
         setPhase("installing");

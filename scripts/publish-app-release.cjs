@@ -5,14 +5,17 @@ const os = require('node:os');
 const semver = require('semver');
 const { stage } = require('./stage-app-downloads.cjs');
 const { prepare } = require('./prepare-app-release.cjs');
-const { origin, currentKey, validateSnapshot } = require('../worker/releases.cjs');
+const { origin, legacyOrigin, currentKey, validateSnapshot } = require('../worker/releases.cjs');
 const { createStore, checksum, digest, verifyFile } = require('./lib/release-store.cjs');
 
 function prepareUpload(source, release, directory) {
   const expected = prepare(source, `${origin}/downloads/${release.version}/`, release.notes);
   if (expected.version !== release.version || Object.keys(expected.platforms).length !== Object.keys(release.platforms).length
-    || Object.entries(expected.platforms).some(([platform, artifact]) => artifact.url !== release.platforms[platform]?.url
-      || artifact.signature !== release.platforms[platform]?.signature)) throw Error('Release feed does not match signed artifacts');
+    || Object.entries(expected.platforms).some(([platform, artifact]) => {
+      const published = release.platforms[platform];
+      const legacyUrl = new URL(new URL(artifact.url).pathname, legacyOrigin).href;
+      return ![artifact.url, legacyUrl].includes(published?.url) || artifact.signature !== published?.signature;
+    })) throw Error('Release feed does not match signed artifacts');
   stage(source, directory);
   const files = [];
   const add = (file, key) => {
