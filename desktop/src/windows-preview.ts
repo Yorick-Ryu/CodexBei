@@ -11,6 +11,7 @@ const missingInstallation = previewParams.get("screen") === "missing" || install
 const previewPlatform = previewParams.get("platform") === "darwin" ? "darwin" : "windows";
 const firstConnection = previewParams.get("screen") === "first" || missingInstallation;
 let supportsWebsockets = firstConnection;
+let proxyRepaired = false;
 let connection = { apiKey: firstConnection ? "" : "demo-preview-key", hasKey: !firstConnection, baseUrl: "https://api.beiapi.cn/v1", model: "gpt-6-astra", serviceTier: "default", modelChannel: "api", keepOfficialLogin: false };
 const installations = missingInstallation ? [] : [{ id: "preview-desktop", kind: "desktop", runtimeVersion: "0.153.4", appVersion: "26.903.8094.0" }];
 mockIPC(async (cmd, raw) => {
@@ -68,13 +69,25 @@ mockIPC(async (cmd, raw) => {
   };
   if (cmd === "models") return ["gpt-6-astra"];
   if (cmd === "preview") return `model_provider = "custom"\nmodel = "${String(args.model)}"\n\n[model_providers.custom]\nbase_url = "https://api.beiapi.cn/v1"\nwire_api = "responses"\nsupports_websockets = ${supportsWebsockets}\nexperimental_bearer_token = "（已隐藏）"`;
+  if (cmd === "repair_windows_proxy") {
+    proxyRepaired = true;
+    return { commented: 1, removed: ["HTTP_PROXY", "HTTPS_PROXY"], failed: 0 };
+  }
   if (cmd === "windows_diagnostics") {
     await new Promise(resolve => setTimeout(resolve, 650));
     return {
-      schemaVersion: 1, hasDotEnvProxy: true,
+      schemaVersion: 1, hasDotEnvProxy: !proxyRepaired,
+      repairId: proxyRepaired ? null : "preview",
+      repairTargets: proxyRepaired ? [] : [
+        { source: "dotEnv", name: "HTTPS_PROXY", line: 3, value: "http://127.0.0.1:7890" },
+        ...["HTTP_PROXY", "HTTPS_PROXY"].map(name => ({ source: "user", name, line: 0, value: "http://127.0.0.1:12450" })),
+      ],
       configurations: [{ source: "当前配置（示例）", content: 'model = "gpt-5.6-sol"\nmodel_provider = "custom"\n\n[model_providers.custom]\nbase_url = "https://api.beiapi.cn/v1"\nexperimental_bearer_token = "（已隐藏）"\nsupports_websockets = false\nhttp_headers = { Authorization = "（已隐藏）", "x-client" = "codex" }' }], checks: [
         { name: "示例报告", status: "info", detail: "这是 Windows 界面热预览，未检测当前电脑。" },
-        { name: "Codex .env", status: "warning", detail: "HTTPS_PROXY=http://127.0.0.1:7890; port=7890; tcp=UNREACHABLE" },
+        ...(proxyRepaired ? [{ name: "Codex .env", status: "ok", detail: "proxy_entries=0" }] : [
+          { name: "Codex .env", status: "warning", detail: "HTTPS_PROXY=http://127.0.0.1:7890; port=7890; tcp=UNREACHABLE" },
+          ...["HTTP_PROXY", "HTTPS_PROXY"].map(name => ({ name: "环境变量：User", status: "warning", detail: `${name}=http://127.0.0.1:12450; port=12450; tcp=UNREACHABLE` })),
+        ]),
         { name: "Windows 手动代理", status: "info", detail: "ProxyEnable=0" },
         { name: "直连 HTTPS", status: "ok", detail: "GET https://api.beiapi.cn/v1/models; auth=NONE; HTTP 401; curl_exit=0; total=0.58s" },
         { name: "内核版本", status: "ok", detail: "version=0.153.4; exit=0" },

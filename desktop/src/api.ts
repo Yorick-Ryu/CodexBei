@@ -61,6 +61,8 @@ export type OfficialLoginStatus = { status: "chatgpt" | "apiKey" | "missing"; ca
 export type DiagnosticReport = {
   schemaVersion: number;
   hasDotEnvProxy: boolean;
+  repairId: string | null;
+  repairTargets: { source: "dotEnv" | "user"; name: string; value: string; line: number }[];
   configurations: { source: string; content: string }[];
   checks: { name: string; status: "ok" | "warning" | "info"; detail: string }[];
 };
@@ -79,6 +81,7 @@ export function toolApi(tool: Tool) {
  return {
   openWallet: () => invoke<void>("open_wallet"),
   quota: (channel: "api" | "official") => invoke<Quota>("quota", { channel }),
+  repairWindowsProxy: (repairId: string) => invoke<{ commented: number; removed: string[]; failed: number }>("repair_windows_proxy", { repairId }),
   windowsDiagnostics: (baseUrl: string) => invoke<DiagnosticReport>("windows_diagnostics", { baseUrl }),
   check: (selection: Selection | null = null, force = false) =>
     invoke<Matching>("check", { selection, force }),

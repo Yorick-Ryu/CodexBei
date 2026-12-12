@@ -108,10 +108,18 @@ async function fixture(options = {}) {
       if (cmd === 'plugin:updater|install') { if (window.fixtureUpdateInstallError) throw 'permission'; return null; }
       if (cmd === 'plugin:resources|close') return null;
       if (cmd === 'plugin:process|restart') { if (window.fixtureUpdateRestartError) throw 'restart'; return null; }
+      if (cmd === 'repair_windows_proxy') {
+        window.fixtureRepairId = args.repairId;
+        if (window.fixtureRepairError) throw '未能确认修复结果。';
+        window.fixtureRepairTargets = [];
+        return { commented: 1, removed: ['HTTPS_PROXY'], failed: 0 };
+      }
       if (cmd === 'windows_diagnostics') {
         await new Promise(resolve => setTimeout(resolve, window.fixtureDiagnosticDelay || 80));
         if (window.fixtureDiagnosticError) throw '排查未完成';
-        return { schemaVersion: 1, hasDotEnvProxy: true, configurations: [{ source: '当前配置', content: 'model = "gpt-5.6-sol"' }], checks: [{ name: 'Codex .env', status: 'warning', detail: 'HTTPS_PROXY=http://127.0.0.1:7890; port=7890; tcp=UNREACHABLE' }, { name: '直连 HTTPS', status: 'ok', detail: 'GET https://api.beiapi.cn/v1/models; auth=NONE; HTTP 401; curl_exit=0; total=0.58s' }] };
+        return { schemaVersion: 1, hasDotEnvProxy: true,
+          repairId: window.fixtureRepairTargets?.length ? 'native-scan-id' : null,
+          repairTargets: window.fixtureRepairTargets || [], configurations: [{ source: '当前配置', content: 'model = "gpt-5.6-sol"' }], checks: [{ name: 'Codex .env', status: 'warning', detail: 'HTTPS_PROXY=http://127.0.0.1:7890; port=7890; tcp=UNREACHABLE' }, { name: '直连 HTTPS', status: 'ok', detail: 'GET https://api.beiapi.cn/v1/models; auth=NONE; HTTP 401; curl_exit=0; total=0.58s' }] };
       }
       if (cmd === 'check') {
         (window.fixtureCheckForces ||= []).push(args.force);
@@ -1595,6 +1603,46 @@ test('React: success notice expires after latest switch and never dismisses erro
   } finally { await f.close(); }
 });
 
+
+test('React: Windows proxy repair requires eligible targets and confirmation, then rescans', async () => {
+  const f = await fixture({ platform: 'windows' }); const { page } = f;
+  try {
+    const button = name => page.getByRole('button', { name, exact: true });
+    await button('设置').click();
+    await button('问题排查').click();
+    assert.equal(await button('尝试修复').count(), 0);
+    await button('开始排查').click();
+    await button('再次排查').waitFor();
+    assert.equal(await button('尝试修复').count(), 0, 'Warnings alone cannot enable writes.');
+    await page.evaluate(() => {
+      window.fixtureRepairTargets = [
+        { source: 'dotEnv', name: 'HTTP_PROXY', line: 3, value: 'http://127.0.0.1:7890' },
+        { source: 'user', name: 'HTTPS_PROXY', line: 0, value: 'http://127.0.0.1:12450' },
+      ];
+    });
+    await button('再次排查').click();
+    await button('尝试修复').click();
+    assert.match(await page.locator('.diagnostic-targets').innerText(), /注释 .env 第 3 行[\s\S]*清除用户变量[\s\S]*12450/);
+    await page.setViewportSize({ width: 460, height: 460 });
+    await page.screenshot({ path: path.join(output, 'windows-repair-confirm.png') });
+    await button('取消').click();
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('repair_windows_proxy')), false);
+    await button('尝试修复').click();
+    await page.evaluate(() => { window.fixtureRepairError = true; });
+    await button('确认修复').click();
+    await button('再次排查').waitFor();
+    assert.match(await page.locator('.diagnostic-feedback').innerText(), /未能确认修复结果/);
+    await page.evaluate(() => { window.fixtureRepairError = false; });
+    await button('尝试修复').click();
+    await button('确认修复').click();
+    await button('再次排查').waitFor();
+    assert.equal(await page.evaluate(() => window.fixtureRepairId), 'native-scan-id');
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'windows_diagnostics').length), 4);
+    assert.equal(await button('尝试修复').count(), 0);
+    assert.match(await page.locator('.diagnostic-feedback').innerText(), /已注释 .env.*已清除 1 个用户变量.*重新打开 Codex/);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
 
 test('React: Windows diagnostics starts fresh, shows result logs and copies the same report', async () => {
   const f = await fixture({ platform: 'windows' }); const { page } = f;

@@ -8,9 +8,55 @@ pub struct Report {
     schema_version: u32,
     has_dot_env_proxy: bool,
     checks: Vec<Check>,
+    repair_targets: Vec<RepairTarget>,
+    #[serde(skip_deserializing)]
+    pub repair_id: Option<String>,
     #[serde(default)]
     configurations: Vec<Configuration>,
 }
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RepairTarget {
+    source: String,
+    name: String,
+    value: String,
+    line: u32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepairResult {
+    commented: usize,
+    removed: Vec<String>,
+    failed: usize,
+}
+
+// Only a one-use id crosses back from the webview. Paths, variables and values
+// for the repair come from the last native scan.
+#[derive(Default)]
+pub struct PendingRepair(Option<(String, Vec<RepairTarget>)>);
+
+impl PendingRepair {
+    pub fn record(&mut self, report: &mut Report) {
+        self.0 = None;
+        report.repair_id = None;
+        if !report.repair_targets.is_empty() {
+            let id = uuid::Uuid::new_v4().to_string();
+            report.repair_id = Some(id.clone());
+            self.0 = Some((id, report.repair_targets.clone()));
+        }
+    }
+
+    pub fn take(&mut self, id: &str) -> Result<RepairPlan> {
+        if self.0.as_ref().is_some_and(|(pending, _)| pending == id) {
+            return Ok(RepairPlan(self.0.take().unwrap().1));
+        }
+        Err("排查结果已失效，请重新排查。".into())
+    }
+}
+
+pub struct RepairPlan(Vec<RepairTarget>);
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Configuration {
@@ -71,6 +117,102 @@ fn prepare_script(source: &str) -> Result<tempfile::TempPath> {
     Ok(script.into_temp_path())
 }
 
+#[cfg(windows)]
+enum Action<'a> {
+    Scan(&'a str, &'a Path),
+    Repair(&'a [RepairTarget]),
+}
+
+#[cfg(windows)]
+async fn invoke_script(action: Action<'_>) -> Result<Vec<u8>> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+    let source = include_str!("../../scripts/windows-diagnostics.ps1");
+    let script = prepare_script(source)?;
+    let powershell = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "无法定位 Windows 系统目录。".to_string())?
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let mut command = tokio::process::Command::new(powershell);
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script);
+    match action {
+        Action::Scan(base_url, config_path) => {
+            command
+                .arg("-BaseUrl")
+                .arg(base_url)
+                .arg("-ConfigPath")
+                .arg(config_path);
+        }
+        Action::Repair(targets) => {
+            let json =
+                serde_json::to_string(targets).map_err(|_| "无法读取修复清单。".to_string())?;
+            command.arg("-Repair").env("CODEXBEI_PROXY_REPAIR", json);
+        }
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "无法启动 Windows 排查；请检查 PowerShell 是否被系统策略禁用。".to_string())?;
+    let output = tokio::time::timeout(std::time::Duration::from_secs(55), async {
+        let mut bytes = Vec::new();
+        child
+            .stdout
+            .take()
+            .ok_or(())?
+            .take(131073)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| ())?;
+        if bytes.len() > 131072 || !child.wait().await.map_err(|_| ())?.success() {
+            return Err(());
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| "排查超过 55 秒，已停止；请检查 PowerShell 或安全软件限制。".to_string())?
+    .map_err(|_| "排查未完成；请检查 PowerShell 或安全软件限制。".to_string())?;
+    Ok(output)
+}
+
+pub async fn repair(plan: RepairPlan) -> Result<RepairResult> {
+    #[cfg(not(windows))]
+    {
+        let _ = plan.0;
+        Err("代理修复仅支持 Windows。".into())
+    }
+    #[cfg(windows)]
+    {
+        let output = invoke_script(Action::Repair(&plan.0))
+            .await
+            .map_err(|_| "修复结果未确认，请重新排查。".to_string())?;
+        let result: RepairResult = serde_json::from_slice(&output)
+            .map_err(|_| "无法读取修复结果，请重新排查。".to_string())?;
+        // A child process cannot update its parent. Drop only matching copies
+        // of user variables whose removal was confirmed by PowerShell.
+        for target in plan.0 {
+            if target.source == "user"
+                && result.removed.contains(&target.name)
+                && std::env::var(&target.name).as_ref() == Ok(&target.value)
+            {
+                std::env::remove_var(&target.name);
+            }
+        }
+        Ok(result)
+    }
+}
+
 pub async fn run(base_url: &str, config_path: &Path) -> Result<Report> {
     let base_url = crate::config::endpoint(base_url)?;
     #[cfg(not(windows))]
@@ -80,54 +222,7 @@ pub async fn run(base_url: &str, config_path: &Path) -> Result<Report> {
     }
     #[cfg(windows)]
     {
-        use std::process::Stdio;
-        use tokio::io::AsyncReadExt;
-        let source = include_str!("../../scripts/windows-diagnostics.ps1");
-        let script = prepare_script(source)?;
-        let powershell = std::env::var_os("SystemRoot")
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| "无法定位 Windows 系统目录。".to_string())?
-            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        let mut child = tokio::process::Command::new(powershell)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-            ])
-            .arg(&script)
-            .arg("-BaseUrl")
-            .arg(base_url)
-            .arg("-ConfigPath")
-            .arg(config_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(0x08000000)
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| {
-                "无法启动 Windows 排查；请检查 PowerShell 是否被系统策略禁用。".to_string()
-            })?;
-        let output = tokio::time::timeout(std::time::Duration::from_secs(55), async {
-            let mut bytes = Vec::new();
-            child
-                .stdout
-                .take()
-                .ok_or(())?
-                .take(131073)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|_| ())?;
-            if bytes.len() > 131072 || !child.wait().await.map_err(|_| ())?.success() {
-                return Err(());
-            }
-            Ok(bytes)
-        })
-        .await
-        .map_err(|_| "排查超过 55 秒，已停止；请检查 PowerShell 或安全软件限制。".to_string())?
-        .map_err(|_| "排查未完成；请检查 PowerShell 或安全软件限制。".to_string())?;
+        let output = invoke_script(Action::Scan(&base_url, config_path)).await?;
         let mut report: Report =
             serde_json::from_slice(&output).map_err(|_| "无法读取排查报告。".to_string())?;
         report.configurations.push(configuration_snapshot(
@@ -151,6 +246,27 @@ pub async fn run(base_url: &str, config_path: &Path) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repair_requires_the_latest_nonempty_scan_and_is_single_use() {
+        let mut report: Report = serde_json::from_value(serde_json::json!({
+            "schemaVersion":1, "hasDotEnvProxy":false, "checks":[],
+            "repairTargets":[{"source":"user","name":"HTTP_PROXY","value":"127.0.0.1:12450","line":0}]
+        })).unwrap();
+        let mut pending = PendingRepair::default();
+        pending.record(&mut report);
+        let first = report.repair_id.clone().unwrap();
+        pending.record(&mut report);
+        assert!(pending.take(&first).is_err());
+        let current = report.repair_id.clone().unwrap();
+        assert_eq!(pending.take(&current).unwrap().0.len(), 1);
+        assert!(pending.take(&current).is_err());
+        pending.record(&mut report);
+        let last = report.repair_id.clone().unwrap();
+        report.repair_targets.clear();
+        pending.record(&mut report);
+        assert!(pending.take(&last).is_err());
+    }
+
     #[cfg(windows)]
     #[test]
     fn native_diagnostics_returns_report_for_isolated_config() {

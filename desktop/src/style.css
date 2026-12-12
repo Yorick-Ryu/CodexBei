@@ -1335,6 +1335,11 @@ main[data-channel-updating] .select-trigger:disabled {
 .modal .modal-body > .diagnostic-log { flex: 0 0 auto; height: 200px; max-height: 32dvh; min-height: 0; box-sizing: border-box; overflow: auto; margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); font: 11px/1.65 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .diagnostic-intro { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
 .diagnostic-feedback { min-height: 1.6em; margin: 6px 0; font-size: 12px; }
+.diagnostic-targets { margin: 0 0 12px; padding: 0; list-style: none; border-block: 1px solid var(--border); max-height: 35dvh; overflow: auto; }
+.diagnostic-targets li { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 0; font-size: 12px; }
+.diagnostic-targets li + li { border-top: 1px solid var(--border); }
+.diagnostic-targets span { min-width: 105px; }
+.diagnostic-targets code { font-size: 11px; overflow-wrap: anywhere; user-select: text; }
 .diagnostic-copy { display: inline-flex; align-items: center; gap: 6px; }
 
 .settings-entry { position: relative; width: 32px; height: 32px; border: 0; border-radius: 0; box-shadow: none; background: transparent; color: var(--text); display: grid; place-items: center; flex-shrink: 0; }

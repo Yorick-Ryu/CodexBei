@@ -1,18 +1,28 @@
-﻿# Windows PowerShell 5.1 / PowerShell 7. Read-only; never loads .env into the process.
+﻿# Windows PowerShell 5.1 / PowerShell 7. Read-only unless -Repair is explicitly selected.
 [CmdletBinding()]
 param(
     [string]$BaseUrl = 'https://api.beiapi.cn/v1',
     [string]$ConfigPath = '',
+    [switch]$Repair,
     [switch]$LibraryOnly
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
 function Get-ProxyDefinitions([string]$Text) {
-    # Report names only. Values are never copied into the report.
-    foreach ($line in ($Text -split "`r?`n")) {
+    # Keep line numbers so repair can recheck the exact assignment.
+    $number = 0
+    $simple = $true
+    foreach ($line in ($Text.TrimStart([char]0xFEFF) -split "\r?\n")) {
+        $number++
+        # A proxy-looking line inside a multiline value must never be edited.
+        if ($line -match '^\s*(?:export\s+)?[\w.]+\s*=\s*(["''])(.*)$' -and
+            $Matches[2] -notmatch ('(?<!\\)' + [regex]::Escape($Matches[1]))) { $simple = $false }
+        if ($line -match '\\$') { $simple = $false }
         if ($line -match '^\s*(?:export\s+)?((?:HTTP|HTTPS|ALL|NO)_PROXY)\s*=(.*)$') {
-            [pscustomobject]@{ name = $Matches[1].ToUpperInvariant(); value = $Matches[2].Trim() }
+            $name = $Matches[1].ToUpperInvariant()
+            $value = $Matches[2].Trim() -replace '\s+#.*$', ''
+            [pscustomobject]@{ name = $name; value = $value; line = $number; simple = $simple }
         }
     }
 }
@@ -52,16 +62,26 @@ function Invoke-Bounded([string]$File, [string[]]$Arguments, [int]$Seconds = 4) 
     } catch { return [pscustomobject]@{ code = -1; text = '' } }
     finally { $process.Dispose() }
 }
-function Test-Loopback([int]$Port, [string]$Value) {
+function Get-LoopbackStatus([int]$Port, [string]$Value) {
     $addresses = if ($Value -match 'localhost') { @('127.0.0.1', '::1') } elseif ($Value -match '\[::1\]') { @('::1') } else { @('127.0.0.1') }
+    $status = 'UNREACHABLE'
     foreach ($address in $addresses) {
-        $client = New-Object System.Net.Sockets.TcpClient
+        $client = $null
         try {
-            $task = $client.ConnectAsync($address, $Port)
-            if ($task.Wait(350) -and $client.Connected) { return $true }
-        } catch { } finally { $client.Dispose() }
+            $ip = [Net.IPAddress]::Parse($address)
+            $client = [Net.Sockets.TcpClient]::new($ip.AddressFamily)
+            $task = $client.ConnectAsync($ip, $Port)
+            if ($task.Wait(350) -and $client.Connected) { return 'CONNECTED' }
+            # Windows can delay ConnectionRefused beyond the short probe.
+            # A timeout alone is inconclusive. Also require an absent listener.
+            $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+            if ($listeners.Port -contains $Port) { $status = 'UNKNOWN' }
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -isnot [Net.Sockets.SocketException] -or $cause.SocketErrorCode -ne 'ConnectionRefused') { $status = 'UNKNOWN' }
+        } finally { if ($client) { $client.Dispose() } }
     }
-    return $false
+    return $status
 }
 function Get-HttpFinding([string]$Code) {
     if ($Code -match '^[1-5][0-9]{2}$') { return "HTTP $Code" }
@@ -80,14 +100,90 @@ function Get-ProxyDisplay([string]$Value) {
     $safe = $safe -replace '\bsk-[A-Za-z0-9_-]+', 'REDACTED'
     return $safe
 }
-if ($LibraryOnly) { return }
-
+function Read-DotEnv([string]$Path) {
+    $file = Get-Item -LiteralPath $Path -Force
+    if ($file.Length -gt 1048576 -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'unsafe file' }
+    $utf8 = New-Object System.Text.UTF8Encoding($false, $true)
+    $text = $utf8.GetString([IO.File]::ReadAllBytes($Path))
+    if ($text.Contains([char]0)) { throw 'unsupported encoding' }
+    return $text
+}
+function Save-DotEnv([string]$Path, [string]$Original, [string]$Edited) {
+    $tmp = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetRandomFileName())
+    $stream = [IO.File]::Open($tmp, 'CreateNew', 'Write', 'None')
+    try {
+        try {
+            $bytes = [Text.Encoding]::UTF8.GetBytes($Edited)
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        if (![string]::Equals((Read-DotEnv $Path), $Original, [StringComparison]::Ordinal)) { throw 'changed' }
+        [IO.File]::Replace($tmp, $Path, [NullString]::Value)
+    } finally { [IO.File]::Delete($tmp) }
+}
+function Get-UserProxy([string]$Name) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    if (!$key) { return $null }
+    try { return $key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames') }
+    finally { $key.Dispose() }
+}
+function Remove-UserProxy([string]$Name) {
+    [Environment]::SetEnvironmentVariable($Name, [NullString]::Value, 'User')
+}
+function Test-RepairTarget([string]$Name, [string]$Value) {
+    return ($Name -cin @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY') -and
+        $Value -match '^(["'']?)(?:(?:https?|socks5h?)://)?(?:127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}/?\1\z' -and
+        $null -ne (Get-LoopbackPort $Value))
+}
+function Invoke-ProxyRepair([string]$Path, [object[]]$Targets) {
+    $commented = 0
+    $removed = @()
+    $failed = 0
+    if ($Targets.Count -gt 27) { throw 'invalid targets' }
+    foreach ($item in $Targets) {
+        if ($item.source -cnotin @('dotEnv','user') -or !(Test-RepairTarget $item.name $item.value)) { throw 'invalid target' }
+    }
+    $fileTargets = @($Targets | Where-Object { $_.source -eq 'dotEnv' })
+    if ($fileTargets.Count) {
+        try {
+            $original = Read-DotEnv $Path
+            $lines = $original -split '(?<=\n)'
+            $entries = @(Get-ProxyDefinitions $original | Select-Object -First 24)
+            $changed = 0
+            foreach ($entry in $entries) {
+                if (!$entry.simple -or !($fileTargets | Where-Object {
+                    $_.line -eq $entry.line -and $_.name -ceq $entry.name -and $_.value -ceq $entry.value
+                })) { continue }
+                if ((Get-LoopbackStatus (Get-LoopbackPort $entry.value) $entry.value) -ne 'UNREACHABLE') { continue }
+                $index = $entry.line - 1
+                $lines[$index] = $lines[$index] -replace '^(\uFEFF?)', '$1# '
+                $changed++
+            }
+            if ($changed) {
+                Save-DotEnv $Path $original ($lines -join '')
+                $commented = $changed
+            }
+        } catch { $failed += $fileTargets.Count }
+    }
+    foreach ($item in $Targets) {
+        if ($item.source -ne 'user') { continue }
+        try {
+            if ((Get-LoopbackStatus (Get-LoopbackPort $item.value) $item.value) -ne 'UNREACHABLE') { continue }
+            if ((Get-UserProxy $item.name) -cne $item.value) { continue }
+            Remove-UserProxy $item.name
+            if ($null -ne (Get-UserProxy $item.name)) { throw 'not removed' }
+            $removed += $item.name
+        } catch { $failed++ }
+    }
+    return [pscustomobject]@{ commented = $commented; removed = $removed; failed = $failed }
+}
 $rows = New-Object 'System.Collections.Generic.List[object]'
 function Add-Check([string]$Name, [string]$Status, [string]$Detail) {
     $rows.Add([pscustomobject]@{ name = $Name; status = $Status; detail = $Detail })
 }
 $ports = @{}
-function Inspect-Proxy([string]$Source, [string]$Name, [string]$Value) {
+$targets = New-Object 'System.Collections.Generic.List[object]'
+function Inspect-Proxy([string]$Source, [string]$Name, [string]$Value, [int]$Line = 0) {
     if ($Name -eq 'NO_PROXY') {
         Add-Check $Source 'info' "NO_PROXY=$(Get-ProxyDisplay $Value)"
         return
@@ -100,23 +196,34 @@ function Inspect-Proxy([string]$Source, [string]$Name, [string]$Value) {
     $detail = "$Name=$(Get-ProxyDisplay $Value)"
     if ($null -ne $port) {
         $cacheKey = $Value.Trim()
-        if (-not $ports.ContainsKey($cacheKey)) { $ports[$cacheKey] = Test-Loopback $port $Value }
-        $detail = "$Name=$(Get-ProxyDisplay $Value); port=$port; "
-        if ($ports[$cacheKey]) { $detail += 'tcp=CONNECTED' }
-        else { $detail += 'tcp=UNREACHABLE' }
+        if (-not $ports.ContainsKey($cacheKey)) { $ports[$cacheKey] = Get-LoopbackStatus $port $Value }
+        $detail += "; port=$port; tcp=$($ports[$cacheKey])"
+        if ($ports[$cacheKey] -eq 'UNREACHABLE' -and (Test-RepairTarget $Name $Value)) {
+            if ($Line -gt 0) { $targets.Add([pscustomobject]@{ source='dotEnv'; name=$Name; value=$Value; line=$Line }) }
+            elseif ($Source -eq '环境变量：User') { $targets.Add([pscustomobject]@{ source='user'; name=$Name; value=$Value; line=0 }) }
+        }
     }
     Add-Check $Source 'warning' $detail
 }
 
+if ($LibraryOnly) { return }
+
 $homeDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
 $dotEnv = Join-Path $homeDir '.env'
+if ($Repair) {
+    $plan = ConvertFrom-Json -InputObject $env:CODEXBEI_PROXY_REPAIR
+    Invoke-ProxyRepair $dotEnv @($plan) | ConvertTo-Json -Depth 4
+    return
+}
 $hasDotEnvProxy = $false
 try {
     if (Test-Path -LiteralPath $dotEnv -PathType Leaf) {
-        if ((Get-Item -LiteralPath $dotEnv -Force).Length -gt 1048576) { throw 'size' }
-        $definitions = @(Get-ProxyDefinitions ([IO.File]::ReadAllText($dotEnv)))
+        $definitions = @(Get-ProxyDefinitions (Read-DotEnv $dotEnv))
         $hasDotEnvProxy = $definitions.Count -gt 0
-        foreach ($entry in ($definitions | Select-Object -First 24)) { Inspect-Proxy 'Codex .env' $entry.name $entry.value }
+        foreach ($entry in ($definitions | Select-Object -First 24)) {
+            $line = if ($entry.simple) { $entry.line } else { 0 }
+            Inspect-Proxy 'Codex .env' $entry.name $entry.value $line
+        }
         if ($definitions.Count -gt 24) { Add-Check 'Codex .env' 'warning' 'entries>24; scanned=24' }
         if (-not $hasDotEnvProxy) { Add-Check 'Codex .env' 'ok' 'proxy_entries=0' }
     } else { Add-Check 'Codex .env' 'info' 'NOT_FOUND' }
@@ -200,5 +307,6 @@ if (-not $found) { Add-Check '内核版本' 'warning' 'NO_READABLE_VERSION' }
 [pscustomobject]@{
     schemaVersion = 1
     hasDotEnvProxy = $hasDotEnvProxy
+    repairTargets = @($targets.ToArray())
     checks = @($rows.ToArray())
 } | ConvertTo-Json -Depth 5

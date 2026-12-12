@@ -43,7 +43,18 @@ async fn windows_diagnostics(
     state: State<'_, AppState>,
 ) -> Result<diagnostics::Report> {
     let file = lock(&state.store)?.selected.clone();
-    diagnostics::run(&base_url, &file).await
+    let mut report = diagnostics::run(&base_url, &file).await?;
+    lock(&state.pending_repair)?.record(&mut report);
+    Ok(report)
+}
+
+#[tauri::command]
+async fn repair_windows_proxy(
+    repair_id: String,
+    state: State<'_, AppState>,
+) -> Result<diagnostics::RepairResult> {
+    let plan = lock(&state.pending_repair)?.take(&repair_id)?;
+    diagnostics::repair(plan).await
 }
 
 #[tauri::command]
@@ -173,6 +184,7 @@ struct Incoming {
     revision: u64,
 }
 struct AppState {
+    pending_repair: Mutex<diagnostics::PendingRepair>,
     store: Mutex<Store>,
     official_login: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     claude: Mutex<claude::Store>,
@@ -867,6 +879,7 @@ pub fn run() {
             let desktop_root = root.join("claude-desktop");
             let store = Store::new(root, file).map_err(std::io::Error::other)?;
             app.manage(AppState {
+                pending_repair: Mutex::default(),
                 store: Mutex::new(store),
                 official_login: Mutex::new(None),
                 claude: Mutex::new(claude),
@@ -929,7 +942,8 @@ pub fn run() {
             claude_desktop_status,
             configure_claude_desktop,
             open_wallet,
-            windows_diagnostics
+            windows_diagnostics,
+            repair_windows_proxy
         ])
         .run(tauri::generate_context!())
         .expect("CodexBei failed to start");

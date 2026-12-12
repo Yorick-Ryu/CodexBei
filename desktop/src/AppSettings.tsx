@@ -15,6 +15,9 @@ export function AppSettings({ baseUrl, theme, isWindows, updateAvailable, update
 }) {
   const [open, setOpen] = useState(false);
   const [section, setSection] = useState<"settings" | "diagnostics">("settings");
+  const [confirmRepair, setConfirmRepair] = useState(false);
+  const [repairing, setRepairing] = useState(false);
+  const [repairSummary, setRepairSummary] = useState("");
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<DiagnosticReport | null>(null);
   const [message, setMessage] = useState("");
@@ -30,13 +33,16 @@ export function AppSettings({ baseUrl, theme, isWindows, updateAvailable, update
   const request = useRef(0);
   const openDiagnostics = () => {
     request.current++;
+    setConfirmRepair(false);
+    setRepairSummary("");
     setReport(null);
     setMessage("");
     resetCopied();
     setBusy(false);
     setSection("diagnostics");
   };
-  const run = async () => {
+  const run = async (summary = "") => {
+    setRepairSummary(summary);
     const current = ++request.current;
     setBusy(true);
     setReport(null);
@@ -49,6 +55,30 @@ export function AppSettings({ baseUrl, theme, isWindows, updateAvailable, update
     catch (error) { if (current === request.current) setMessage(typeof error === "string" ? error : "排查未完成，请重试。"); }
     finally { if (current === request.current) setBusy(false); }
   };
+  const repair = async () => {
+    if (!report?.repairId || repairing) return;
+    setRepairing(true);
+    resetCopied();
+    setMessage("");
+    let summary: string;
+    try {
+      const { commented, removed, failed } = await api.repairWindowsProxy(report.repairId);
+      const skipped = report.repairTargets.length - commented - removed.length - failed;
+      summary = [
+        commented > 0 && `已注释 .env 中的 ${commented} 行代理配置`,
+        removed.length > 0 && `已清除 ${removed.length} 个用户变量`,
+        skipped > 0 && `${skipped} 项已变化或无法确认失效，已跳过`,
+        failed > 0 && `${failed} 项未能修复，请检查写入权限`,
+      ].filter(Boolean).join("，") + "。";
+      if (commented || removed.length) summary += "请完全退出并重新打开 Codex。";
+    } catch (error) {
+      summary = typeof error === "string" ? error : "未能确认修复结果。";
+    } finally {
+      setConfirmRepair(false);
+      setRepairing(false);
+    }
+    await run(summary);
+  };
   const text = report ? [
     ...report.checks.map(row => `[${{ ok: "OK", warning: "WARN", info: "INFO" }[row.status] || row.status}] ${row.name} | ${row.detail}`),
     ...(report.configurations || []).map(config => `\n[CONFIG] ${config.source}\n${config.content}`),
@@ -58,8 +88,8 @@ export function AppSettings({ baseUrl, theme, isWindows, updateAvailable, update
       <GearIcon />
       {updateAvailable && <span className="software-update-dot" role="img" aria-label="有新版本" />}
     </button>
-    <Modal open={open} onClose={() => setOpen(false)} closeLabel="关闭"
-      title={section === "settings" ? "设置" : "问题排查"}
+    <Modal open={open} onClose={() => confirmRepair ? setConfirmRepair(false) : setOpen(false)} closeLabel="关闭" closeDisabled={repairing}
+      title={section === "settings" ? "设置" : confirmRepair ? "修复失效代理" : "问题排查"}
       size={section === "diagnostics" ? "wide" : "default"}>
       <div hidden={section !== "settings"}>
         <div className="settings-list">
@@ -74,12 +104,27 @@ export function AppSettings({ baseUrl, theme, isWindows, updateAvailable, update
           {updateRow}
         </div>
       </div>
-      {section === "diagnostics" && <>
+      {confirmRepair && report && <>
+        <p className="diagnostic-intro">以下本地代理无法连接。确认后会重新检测，只处理仍不可达且配置未变的项目。</p>
+        <ul className="diagnostic-targets">
+          {report.repairTargets.map(item => <li key={`${item.source}-${item.line}-${item.name}`}>
+            <span>{item.source === "dotEnv" ? `注释 .env 第 ${item.line} 行` : "清除用户变量"}</span>
+            <code>{item.name}={item.value}</code>
+          </li>)}
+        </ul>
+        <p className="diagnostic-intro">{report.repairTargets.some(item => item.source === "user") && "清除用户变量会影响当前账户下的其他应用。"}如果只是暂时关闭了代理，请取消并启动代理软件。</p>
+        <div className="modal-actions">
+          <button type="button" className="secondary" disabled={repairing} onClick={() => setConfirmRepair(false)}>取消</button>
+          <button type="button" className="primary" disabled={repairing} onClick={() => void repair()}>{repairing ? "正在修复…" : "确认修复"}</button>
+        </div>
+      </>}
+      {section === "diagnostics" && !confirmRepair && <>
       <p className="diagnostic-intro">遇到对话一直重连、无法对话或回复慢？排查后可复制报告，发给客服协助处理。</p>
       <pre ref={logRef} className="diagnostic-log" aria-label="排查日志" tabIndex={0}>{text || (busy ? "[RUN] 正在排查…" : message ? "[ERROR] 排查未完成" : "等待排查")}</pre>
-      <p className="diagnostic-feedback" role="status" aria-live="polite">{message}</p>
+      <p className="diagnostic-feedback" role="status" aria-live="polite">{repairSummary}{message}</p>
       <div className="diagnostic-actions">
         <button type="button" className="primary" disabled={busy} onClick={() => void run()}>{busy ? "正在排查…" : report ? "再次排查" : "开始排查"}</button>
+        {report?.repairId && report.repairTargets.length > 0 && <button type="button" className="secondary" onClick={() => setConfirmRepair(true)}>尝试修复</button>}
         {report && <button type="button" className="secondary diagnostic-copy" title={copied ? "已复制" : "复制报告"} onClick={async () => {
           try {
             await navigator.clipboard.writeText(text);

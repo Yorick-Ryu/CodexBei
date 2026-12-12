@@ -32,7 +32,7 @@ npm run check             # TypeScript / Vite / Rust Clippy
 - 写入前备份、冲突检测、原子替换、还原前再次备份；最近 10 份备份保留，旧备份移至废纸篓/回收站，历史内容经过脱敏。
 - `codexbei://configure/codex` 网站唤起与自动配置、单实例、防重复和过期链接处理。
 - 系统/深浅主题，默认 600 × 560、最小 460 × 460。
-- Windows 右上角设置内提供“问题排查”，生成包含脱敏当前配置的只读检测报告；独立脚本与检查范围见 [Windows 问题排查](docs/windows-diagnostics.md)。
+- Windows 右上角设置内提供“问题排查”，可生成脱敏报告。检测到失效的本地代理时，可确认后注释对应的 `.env` 配置并清理用户代理变量。操作范围见 [Windows 问题排查](docs/windows-diagnostics.md)。
 
 Claude Code 使用内置映射，写入 `$CLAUDE_CONFIG_DIR/settings.json` 或 `~/.claude/settings.json` 的六个 `env` 字段；Opus、Sonnet、Haiku 默认跟随所选模型，也可分别选择。其他 JSON 设置保留，预览只显示脱敏后的托管字段，备份独立保存并可恢复。未安装 CLI 时也可先保存配置，安装后新会话生效。
 
