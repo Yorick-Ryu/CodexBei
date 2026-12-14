@@ -44,7 +44,8 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
   const [busy, setBusy] = useState(false);
   const [initializing, setInitializing] = useState(!initial.current);
   const [installation, setInstallation] = useState(installationRef.current);
-  const [repairOpening, setRepairOpening] = useState(false);
+  const [repairing, setRepairing] = useState(false);
+  const attemptedBuild = useRef<string | null>(null);
   const [repairNoticeDismissed, setRepairNoticeDismissed] = useState(false);
   const [installationError, setInstallationError] = useState("");
   const [installationRefresh, setInstallationRefresh] = useState(0);
@@ -66,6 +67,7 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
   useEffect(() => {
     let active = true;
     let checking = false;
+    let poll = true;
     const check = async () => {
       if (checking || busyRef.current) return;
       checking = true;
@@ -74,15 +76,13 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
         if (!active) return;
         installationRef.current = value.installed ? value : null;
         setInstallation(value); setInstallationError("");
-        if (value.installed && !value.runtimeMissing) {
-          window.clearInterval(timer);
-        }
+        poll = !value.installed || value.runtimeMissing || !!value.runtimePending;
       } catch (error) {
         if (active && !installationRef.current) setInstallationError(typeof error === "string" ? error : "无法检测安装状态，请重试。");
       } finally { checking = false; }
     };
     const onFocus = () => void check();
-    const timer = window.setInterval(() => void check(), 10_000);
+    const timer = window.setInterval(() => { if (poll) void check(); }, 10_000);
     window.addEventListener("focus", onFocus);
     void check();
     return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", onFocus); };
@@ -147,10 +147,43 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
     return () => { active = false; void subscription.then(unlisten => unlisten()); };
   }, [initializing, installation?.installed]);
   const update = useSoftwareUpdate({ busy, run });
-  const disabled = busy || initializing;
+  const isWindows = installation?.platform === "windows";
+  const disabled = busy || initializing || repairing;
   const canConfigure = !disabled && installation?.installed === true;
-  const showRepairNotice = installation?.installed && installation.platform === "windows"
+  const localBuild = installation?.platform === "macos" ? installation.localRuntimeBuild : null;
+  const showRepairNotice = installation?.installed && (isWindows || installation.platform === "macos")
     && installation.runtimeMissing && !repairNoticeDismissed && !error && !message;
+  const repairRuntime = useCallback(async () => {
+    if (repairing || busyRef.current) return;
+    setRepairing(true);
+    setError("");
+    setMessage("");
+    try {
+      if (isWindows) {
+        await api.openClaudeDesktopOfflineInstaller();
+        return;
+      }
+      const result = await api.repairClaudeDesktopRuntime();
+      const refreshed = await api.claudeDesktopInstallation();
+      installationRef.current = refreshed.installed ? refreshed : null;
+      setInstallation(refreshed);
+      if (!result.repaired || !refreshed.installed || refreshed.runtimeMissing || refreshed.runtimePending) {
+        throw "Claude Code 组件尚未就绪，请重新检测。";
+      }
+      setRepairNoticeDismissed(false);
+      setMessage("已从本机补齐 Claude Code 组件。若 Claude 已打开，请退出后重开。");
+    } catch (err) {
+      setError(typeof err === "string" ? err : "Claude Code 组件修复未完成，请重试。");
+    } finally {
+      setRepairing(false);
+    }
+  }, [repairing, installationRef, isWindows]);
+  useEffect(() => {
+    if (!localBuild) { attemptedBuild.current = null; return; }
+    if (busy || initializing || repairing || error || message || busyRef.current || attemptedBuild.current === localBuild) return;
+    attemptedBuild.current = localBuild;
+    void repairRuntime();
+  }, [localBuild, busy, initializing, repairing, error, message, repairRuntime]);
   useEffect(() => {
     if (!expanded || initializing || !installation?.installed || addressEdited || !connection.apiKey.trim()) {
       setModelsLoading(false);
@@ -175,9 +208,9 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
     <header className="app-header"><div className="brand-row" data-tauri-drag-region>
       <div className="brand"><img className="logo" src={brand} alt="" />CodexBei</div>
       <div className="toolbar-actions">
-        <ToolTabs activeTool="claude-desktop" onChange={onChangeTool} disabled={busy} />
+        <ToolTabs activeTool="claude-desktop" onChange={onChangeTool} disabled={busy || repairing} />
         <AppSettings baseUrl={connection.baseUrl} theme={<ThemeSelector />} isWindows={false}
-          updateAvailable={update.available} updateRow={update.row} historyBusy={busy} />
+          updateAvailable={update.available} updateRow={update.row} historyBusy={busy || repairing} />
       </div>
     </div></header>
     <div className="content-scroll"><main className="config-main desktop-main">
@@ -262,6 +295,13 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
                   <label className="login-option"><input type="checkbox" checked={context1m} disabled={disabled} onChange={event => setContext1m(event.target.checked)} />启用 1M 上下文</label>
                   <label className="login-option"><input type="checkbox" checked={allowAllWebsites} disabled={disabled} onChange={event => setAllowAllWebsites(event.target.checked)} />允许访问所有网站</label>
                 </div>
+                {!isWindows && installation?.runtimeMissing && <div className="label-row">
+                  <span>Claude Code 组件下载未完成</span>
+                  <button type="button" className="text-button" disabled={disabled}
+                    onClick={() => localBuild ? void repairRuntime() : setInstallationRefresh(n => n + 1)}>
+                    {repairing ? "正在修复…" : localBuild ? "修复组件" : "重新检测"}
+                  </button>
+                </div>}
               </div></div>
             </div>
             <div className="action-row"><button id="apply" type="submit" className="primary" disabled={!canConfigure || (!connection.apiKey.trim() && !hasSavedKey)}>{busy ? "处理中…" : "一键配置"}</button></div>
@@ -276,22 +316,16 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
         if (error || message) { setError(""); setMessage(""); }
         else setRepairNoticeDismissed(true);
       }}
-      actions={showRepairNotice &&
-        <button type="button" className="secondary" disabled={repairOpening}
-          title="下载并运行 Claude 官方离线安装包"
-          onClick={async () => {
-            setRepairOpening(true);
-            try {
-              await api.openClaudeDesktopOfflineInstaller();
-            } catch (error) {
-              setError(typeof error === "string" ? error : "无法打开 Claude 官方离线安装包。");
-            } finally {
-              setRepairOpening(false);
-            }
-          }}>{repairOpening ? "正在打开…" : "一键修复"}</button>
+      actions={showRepairNotice && (isWindows || localBuild) &&
+        <button type="button" className="secondary" disabled={repairing}
+          title={isWindows ? "下载并运行 Claude 官方离线安装包" : "从本机 Claude 缓存校验并复制组件"}
+          onClick={() => void repairRuntime()}>{repairing ? "正在修复…" : "一键修复"}</button>
       }>
       {error || message || (showRepairNotice &&
-        <span><strong>检测到 Claude Code 组件缺失</strong><br />可能无法正常对话，点击一键修复后重启 Claude。</span>)}
+        <span><strong>{!isWindows && repairing ? "正在准备 Claude Code 组件" : "检测到 Claude Code 组件缺失"}</strong><br />
+          {isWindows ? "可能无法正常对话，点击一键修复后重启 Claude。" : localBuild
+            ? "已找到本机组件，无需重新下载。" : "本机暂无匹配的完整组件，下载完成后会自动检测。"}
+        </span>)}
     </StatusNotice>
   </>;
 }

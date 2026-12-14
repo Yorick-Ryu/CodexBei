@@ -56,10 +56,16 @@ async function fixture(options = {}) {
         if (cmd === 'claude_desktop_installation') {
           if (window.fixtureHoldDesktopInstallation) await new Promise(resolve => { window.fixtureReleaseDesktopInstallation = resolve; });
           if (window.fixtureDesktopInstallationError) throw window.fixtureDesktopInstallationError;
-          return { installed: window.fixtureDesktopInstalled !== false, platform: window.fixtureState.platform, runtimeMissing: !!window.fixtureDesktopRuntimeMissing };
+          return { installed: window.fixtureDesktopInstalled !== false, platform: window.fixtureState.platform, runtimeMissing: !!window.fixtureDesktopRuntimeMissing, runtimePending: !!window.fixtureRuntimePending, localRuntimeBuild: window.fixtureLocalBuild };
         }
         if (cmd === 'open_claude_desktop_installer') { window.fixtureDesktopInstallerOpened = true; return null; }
         if (cmd === 'open_claude_desktop_offline_installer') return null;
+        if (cmd === 'repair_claude_desktop_runtime') {
+          if (window.fixtureDesktopRepairError) throw window.fixtureDesktopRepairError;
+          window.fixtureDesktopRuntimeMissing = false;
+          window.fixtureLocalBuild = null;
+          return { repaired: true, version: '2.1.326', targets: ['C:\\Users\\Fixture\\AppData\\Local\\Claude-3p\\claude-code\\2.1.326'] };
+        }
         if (cmd === 'open_claude_installer') return null;
         if (cmd === 'inspect' || cmd === 'choose') return {...window.fixtureClaude};
         if (cmd === 'check') return {installations: [], selection: {mode: 'auto'}, template: {id: 'claude-builtin', version:'1.0.0',digest:'claude-v1'},latestTemplate:null,templateUpdateAvailable:false,offline:false,needsSelection:false,modelClientVersion:'claude'};
@@ -2277,6 +2283,70 @@ test('React: Claude Desktop installation detection errors can be retried and pol
   } finally { await f.close(); }
 });
 
+test('React: Claude Desktop macOS automatically reuses a cache that appears after installation', async () => {
+  const f = await fixture(); const { page } = f;
+  try {
+    await page.clock.install();
+    await page.evaluate(() => { window.fixtureDesktopInstalled = false; });
+    await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
+    await page.getByRole('button', { name: '下载桌面版', exact: true }).click();
+    await page.waitForFunction(() => window.fixtureDesktopInstallerOpened);
+    await page.evaluate(() => {
+      window.fixtureDesktopInstalled = true;
+      window.fixtureRuntimePending = true;
+      window.dispatchEvent(new Event('focus'));
+    });
+    await page.locator('#desktop-key').fill('sk-keep-this-draft');
+    await page.evaluate(() => {
+      window.fixtureRuntimePending = false;
+      window.fixtureDesktopRuntimeMissing = true;
+      window.fixtureLocalBuild = '2.1.345/e2e7c90ab5e3';
+    });
+    await page.clock.fastForward(10000);
+    await page.getByText(/已从本机补齐 Claude Code 组件/).waitFor({ timeout: 5000 });
+    await page.clock.fastForward(30000);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'repair_claude_desktop_runtime').length), 1);
+    assert.equal(await page.locator('#desktop-key').inputValue(), 'sk-keep-this-draft');
+    assert.equal(await page.evaluate(() => window.fixtureDesktopConfigured), undefined);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: Claude Desktop macOS only retries a failed local copy on request', async () => {
+  const f = await fixture(); const { page } = f;
+  try {
+    await page.clock.install();
+    await page.evaluate(() => {
+      window.fixtureLocalBuild = '2.1.345/e2e7c90ab5e3';
+      window.fixtureDesktopRuntimeMissing = true;
+      window.fixtureDesktopRepairError = '组件校验失败';
+    });
+    await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
+    await page.getByText('组件校验失败', { exact: true }).waitFor({ timeout: 5000 });
+    await page.clock.fastForward(30000);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'repair_claude_desktop_runtime').length), 1);
+    await page.evaluate(() => { window.fixtureDesktopRepairError = null; });
+    await page.getByRole('button', { name: '关闭提示' }).click();
+    await page.getByRole('button', { name: '一键修复' }).click();
+    await page.getByText(/已从本机补齐 Claude Code 组件/).waitFor({ timeout: 5000 });
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: Claude Desktop macOS missing a matching copy keeps configuration available', async () => {
+  const f = await fixture(); const { page } = f;
+  try {
+    await page.evaluate(() => { window.fixtureDesktopRuntimeMissing = true; });
+    await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
+    await page.getByText(/本机暂无匹配的完整组件/).waitFor({ timeout: 5000 });
+    assert.equal(await page.getByRole('button', { name: '一键修复' }).count(), 0);
+    assert.equal(await page.locator('#desktop-key').isEnabled(), true);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('repair_claude_desktop_runtime')), false);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
 test('React: Claude Desktop runtime repair leaves configuration available and rechecks on focus', async () => {
   const f = await fixture({ platform: 'windows' }); const { page } = f;
   try {
@@ -2377,7 +2447,7 @@ test('React: Claude Desktop configures from a key with optional advanced control
     assert.equal(await key.getAttribute('type'), 'password');
     const configured = await page.evaluate(() => window.fixtureDesktopConfigured);
     assert.equal(configured.connection.model, 'claude-sonnet-5-5');
-    assert.equal(configured.connection.baseUrl, 'https://api.beiapi.cn');
+    assert.equal(configured.connection.baseUrl, 'https://api.beiapi.top');
     assert.equal(configured.options.modelDiscovery, true);
     assert.equal(configured.options.context1m, true);
     assert.equal(configured.options.allowAllWebsites, false);
