@@ -93,7 +93,7 @@ async function fixture(options = {}) {
       }
       if (cmd === 'plugin:app|version') return '0.1.0';
       if (cmd === 'measure_api_addresses') return window.fixtureGatewayLatencies ?? {
-        'https://api.beiapi.top': 35, 'https://api.novapi.cn': 60, 'https://api.dianapi.cn': 85,
+        'https://api.beiapi.top': 35, 'https://api-cf.beiapi.top': 45, 'https://api.novapi.cn': 60, 'https://api.dianapi.cn': 85,
       };
       if (cmd === 'check_mirror_update') {
         if (!window.fixtureMirrorCheckAvailable) throw 'network';
@@ -825,9 +825,9 @@ test('React: themes, compact layouts, private inputs and configure/history flow'
   } finally { await f.close(); }
 });
 
-test('React: API address picker offers the three current gateways for each tool and accepts custom addresses', async () => {
+test('React: API address picker offers direct and CF gateways alongside both alternatives for each tool and accepts custom addresses', async () => {
   const f = await fixture({ baseUrl: 'https://api.beiapi.top/v1' }); const { page } = f;
-  const hosts = ['api.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn'];
+  const hosts = ['api.beiapi.top', 'api-cf.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn'];
   try {
     await page.evaluate(() => {
       window.fixtureClaude.baseUrl = 'https://api.beiapi.top';
@@ -863,7 +863,7 @@ test('React: API address picker offers the three current gateways for each tool 
       await address.press('Escape');
       await address.fill('beiapi');
       await list.getByRole('option', { name: addresses[0], exact: true }).waitFor();
-      assert.deepEqual(await labels(), addresses.slice(0, 1));
+      assert.deepEqual(await labels(), addresses.slice(0, 2));
       await list.getByRole('option', { name: addresses[0], exact: true }).click();
       assert.equal(await address.inputValue(), addresses[0]);
       await address.fill('https://custom.example/gateway');
@@ -885,7 +885,7 @@ test('React: one-click API selection prefers BeiAPI and falls back to the fastes
   try {
     await page.evaluate(() => {
       window.fixtureGatewayLatencies = {
-        'https://api.beiapi.top': null, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
+        'https://api.beiapi.top': null, 'https://api-cf.beiapi.top': 38, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
       };
     });
     await page.locator('#toggle-settings').click();
@@ -893,7 +893,7 @@ test('React: one-click API selection prefers BeiAPI and falls back to the fastes
     const list = page.getByRole('listbox');
     await list.getByText('56 ms').waitFor();
     assert.deepEqual(await list.getByRole('option').evaluateAll(options => options.map(option => option.getAttribute('aria-label'))), [
-      'https://api.dianapi.cn/v1', 'https://api.novapi.cn/v1', 'https://api.beiapi.top/v1',
+      'https://api-cf.beiapi.top/v1', 'https://api.dianapi.cn/v1', 'https://api.novapi.cn/v1', 'https://api.beiapi.top/v1',
     ]);
     assert.equal(await list.getByText('不可达', { exact: true }).count(), 1);
     assert.deepEqual(await list.getByRole('option', { selected: true }).evaluate(option =>
@@ -902,16 +902,16 @@ test('React: one-click API selection prefers BeiAPI and falls back to the fastes
     await page.keyboard.press('Escape');
     const choose = page.getByRole('button', { name: '一键选择', exact: true });
     await choose.click();
-    await page.waitForFunction(() => document.getElementById('base-url').value === 'https://api.dianapi.cn/v1');
+    await page.waitForFunction(() => document.getElementById('base-url').value === 'https://api-cf.beiapi.top/v1');
     assert.equal(await page.locator('#key').inputValue(), 'sk-saved-fixture-not-real-key');
     assert.equal(await page.evaluate(() => window.fixtureCalls.includes('configure')), false);
     await page.evaluate(() => { window.fixtureGatewayLatencies = {}; });
     await choose.click();
     await page.getByRole('button', { name: '均不可达', exact: true }).waitFor();
-    assert.equal(await page.locator('#base-url').inputValue(), 'https://api.dianapi.cn/v1');
+    assert.equal(await page.locator('#base-url').inputValue(), 'https://api-cf.beiapi.top/v1');
     await page.evaluate(() => {
       window.fixtureGatewayLatencies = {
-        'https://api.beiapi.top': 200, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
+        'https://api.beiapi.top': 200, 'https://api-cf.beiapi.top': 38, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
       };
     });
     await page.getByRole('button', { name: '均不可达', exact: true }).click();
@@ -973,7 +973,7 @@ test('React: saved third-party Codex gateways default to BeiAPI and retain the s
       assert.equal(await page.evaluate(() => window.fixtureState.apiKey), savedKey);
     } finally { await f.close(); }
   }
-  for (const host of ['api.beiapi.cn', 'api.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn']) {
+  for (const host of ['api.beiapi.cn', 'api.beiapi.top', 'api-cf.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn']) {
     const baseUrl = `https://${host}/v1`;
     const f = await fixture({ baseUrl });
     try {
