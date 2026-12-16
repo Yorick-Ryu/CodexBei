@@ -4,6 +4,7 @@ import { EditablePicker, type EditablePickerProps } from "./EditablePicker";
 
 export const apiOrigins = [
   "https://api.beiapi.top",
+  "https://api-cf.beiapi.top",
   "https://api.novapi.cn",
   "https://api.dianapi.cn",
 ];

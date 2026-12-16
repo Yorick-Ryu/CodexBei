@@ -15,7 +15,7 @@ let connection = { apiKey: firstConnection ? "" : "demo-preview-key", hasKey: !f
 const installations = missingInstallation ? [] : [{ id: "preview-desktop", kind: "desktop", runtimeVersion: "0.153.4", appVersion: "26.903.8094.0" }];
 mockIPC(async (cmd, raw) => {
   const args = raw as Record<string, unknown>;
-  if (cmd === "measure_api_addresses") return { [defaultClaudeAddress]: 42, "https://api.novapi.cn": 77, "https://api.dianapi.cn": 127 };
+  if (cmd === "measure_api_addresses") return { [defaultClaudeAddress]: 42, "https://api-cf.beiapi.top": 58, "https://api.novapi.cn": 77, "https://api.dianapi.cn": 127 };
   if (cmd === "incoming_tool") {
     if (!openClaudeDesktop) return null;
     openClaudeDesktop = false;
@@ -79,6 +79,8 @@ mockIPC(async (cmd, raw) => {
     };
   }
   if (cmd === "plugin:app|version") return "0.1.1-alpha.1";
+  if (cmd === "check_mirror_update") throw "预览使用本地更新数据。";
+  if (cmd === "mirror_release_update") return null;
   if (cmd === "plugin:updater|check") return new URLSearchParams(location.search).get("update") === "available"
     ? { rid: 42, currentVersion: "0.1.1-alpha.1", version: "0.2.0-preview", body: "红点展示用模拟更新，不会下载或安装。", rawJson: {} }
     : null;

@@ -1,6 +1,6 @@
 # CodexBei 远端模板
 
-发布源是 [manifest.json](manifest.json)，随 `codexbei-config` Cloudflare Worker 打包发布，不依赖 R2 或 KV。客户端接口为 `POST https://codexbei.beiapi.top/config/v1/resolve`。新域名通过 BeiAPI 主机的 Nginx 转发到既有 `.cn` Worker Route。发布是否成功以 HTTPS 实际返回的 `release` 为准。
+发布源是 [manifest.json](manifest.json)，随 `codexbei-config` Cloudflare Worker 打包发布。客户端优先请求 `POST https://codexbei.xiaobeiapi.com/config/v1/resolve`，失败后请求 `codexbei.beiapi.top` 上的同一路径。两个接口都失败时，客户端从 GitHub 读取公开清单，在本地按相同规则选择并验证模板。发布是否成功以 HTTPS 实际返回的 `release` 为准。[GitHub 模板清单](https://github.com/Yorick-Ryu/CodexBei/blob/main/remote/manifest.json)
 
 同一个 Worker 还提供应用下载和自动更新，见 [应用自动更新](../docs/auto-update.md)。安装包、下载页及最新版指向独立存放在 R2，代码部署不读取 `dist-downloads`。首次上线新存储前必须完成历史文件迁移，步骤见该文档。
 
@@ -70,5 +70,7 @@ node scripts/publish-templates.cjs --token-file /absolute/path/to/cloudflare-tok
 ```
 
 不加 `--apply` 只本地校验并打包，不访问 R2。部署时先用独立 R2 凭据检查当前版本、迁移基线及对应文件，缺失则终止；不上传安装包、不切换应用最新版。修改模板时同时递增 `release` 和模板 `version`，重新发布 Worker 即可，无需重发客户端。发布前保留旧源文件；回滚配置时使用旧内容并分配新的 release/version，不能降低版本号。
+
+首次启用小北直连的版本检查和模板接口时，在部署命令中加 `--publish-routes`。令牌需要 `beiapi.cn` 和 `xiaobeiapi.com` 的 Workers Routes Read/Edit。只将 `codexbei.xiaobeiapi.com/updates/*` 和 `codexbei.xiaobeiapi.com/config/*` 接入 `codexbei-config`，安装包路径继续由现有的下载 Worker 提供。日常模板发布沿用现有路由。发布模板后，同批清单也需同步到 GitHub 默认分支，供离线于两条 Worker 线路的客户端回退。
 
 参考：[Codex 版本识别](https://learn.chatgpt.com/docs/reference/troubleshooting)、[Codex CLI 发布](https://github.com/openai/codex/releases)、[Codex 更新日志](https://learn.chatgpt.com/docs/changelog)、[Worker 自定义域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)。

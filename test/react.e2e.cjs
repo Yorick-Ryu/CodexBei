@@ -56,10 +56,16 @@ async function fixture(options = {}) {
         if (cmd === 'claude_desktop_installation') {
           if (window.fixtureHoldDesktopInstallation) await new Promise(resolve => { window.fixtureReleaseDesktopInstallation = resolve; });
           if (window.fixtureDesktopInstallationError) throw window.fixtureDesktopInstallationError;
-          return { installed: window.fixtureDesktopInstalled !== false, platform: window.fixtureState.platform, runtimeMissing: !!window.fixtureDesktopRuntimeMissing };
+          return { installed: window.fixtureDesktopInstalled !== false, platform: window.fixtureState.platform, runtimeMissing: !!window.fixtureDesktopRuntimeMissing, runtimePending: !!window.fixtureRuntimePending, localRuntimeBuild: window.fixtureLocalBuild };
         }
         if (cmd === 'open_claude_desktop_installer') { window.fixtureDesktopInstallerOpened = true; return null; }
         if (cmd === 'open_claude_desktop_offline_installer') return null;
+        if (cmd === 'repair_claude_desktop_runtime') {
+          if (window.fixtureDesktopRepairError) throw window.fixtureDesktopRepairError;
+          window.fixtureDesktopRuntimeMissing = false;
+          window.fixtureLocalBuild = null;
+          return { repaired: true, version: '2.1.326', targets: ['C:\\Users\\Fixture\\AppData\\Local\\Claude-3p\\claude-code\\2.1.326'] };
+        }
         if (cmd === 'open_claude_installer') return null;
         if (cmd === 'inspect' || cmd === 'choose') return {...window.fixtureClaude};
         if (cmd === 'check') return {installations: [], selection: {mode: 'auto'}, template: {id: 'claude-builtin', version:'1.0.0',digest:'claude-v1'},latestTemplate:null,templateUpdateAvailable:false,offline:false,needsSelection:false,modelClientVersion:'claude'};
@@ -87,8 +93,12 @@ async function fixture(options = {}) {
       }
       if (cmd === 'plugin:app|version') return '0.1.0';
       if (cmd === 'measure_api_addresses') return window.fixtureGatewayLatencies ?? {
-        'https://api.beiapi.top': 35, 'https://api.novapi.cn': 60, 'https://api.dianapi.cn': 85,
+        'https://api.beiapi.top': 35, 'https://api-cf.beiapi.top': 45, 'https://api.novapi.cn': 60, 'https://api.dianapi.cn': 85,
       };
+      if (cmd === 'check_mirror_update') {
+        if (!window.fixtureMirrorCheckAvailable) throw 'network';
+        return window.fixtureUpdate ? { rid: 45, currentVersion: '0.1.0', version: '0.2.0', rawJson: {} } : null;
+      }
       if (cmd === 'plugin:updater|check') {
         if (window.fixtureUpdateCheckError) throw 'network';
         return window.fixtureUpdate ? { rid: 42, currentVersion: '0.1.0', version: '0.2.0', body: '改进更新流程', rawJson: {} } : null;
@@ -97,14 +107,21 @@ async function fixture(options = {}) {
         window.fixtureExpectedGitHubVersion = args.expectedVersion;
         return window.fixtureGitHubUpdate ? { rid: 44, currentVersion: '0.1.0', version: '0.2.0', rawJson: {} } : null;
       }
+      if (cmd === 'mirror_release_update') {
+        return window.fixtureMirrorDownloadAvailable
+          ? { rid: 46, currentVersion: '0.1.0', version: '0.2.0', rawJson: {} }
+          : null;
+      }
       if (cmd === 'plugin:updater|download') {
+        (window.fixtureUpdaterDownloads ||= []).push(args.rid);
         if (window.fixtureManualProgress) {
           window.fixtureProgressEvent = message => args.onEvent.onmessage(message);
           await new Promise(resolve => { window.fixtureFinishDownload = resolve; });
           return 43;
         }
         await new Promise(resolve => setTimeout(resolve, window.fixtureUpdateDelay || 30));
-        if (window.fixtureUpdateDownloadError && args.rid === 42) throw 'signature mismatch';
+        if (window.fixtureUpdateDownloadError && [42, 45].includes(args.rid)) throw 'signature mismatch';
+        if (window.fixtureMirrorDownloadError && args.rid === 46) throw 'signature mismatch';
         return 43;
       }
       if (cmd === 'plugin:updater|install') { if (window.fixtureUpdateInstallError) throw 'permission'; return null; }
@@ -852,9 +869,9 @@ test('React: ChatGPT setup can restart the desktop app and retry a failed restar
   } finally { await cli.close(); }
 });
 
-test('React: API address picker offers the three current gateways for each tool and accepts custom addresses', async () => {
+test('React: API address picker offers direct and CF gateways alongside both alternatives for each tool and accepts custom addresses', async () => {
   const f = await fixture({ baseUrl: 'https://api.beiapi.top/v1' }); const { page } = f;
-  const hosts = ['api.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn'];
+  const hosts = ['api.beiapi.top', 'api-cf.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn'];
   try {
     await page.evaluate(() => {
       window.fixtureClaude.baseUrl = 'https://api.beiapi.top';
@@ -890,7 +907,7 @@ test('React: API address picker offers the three current gateways for each tool 
       await address.press('Escape');
       await address.fill('beiapi');
       await list.getByRole('option', { name: addresses[0], exact: true }).waitFor();
-      assert.deepEqual(await labels(), addresses.slice(0, 1));
+      assert.deepEqual(await labels(), addresses.slice(0, 2));
       await list.getByRole('option', { name: addresses[0], exact: true }).click();
       assert.equal(await address.inputValue(), addresses[0]);
       await address.fill('https://custom.example/gateway');
@@ -912,7 +929,7 @@ test('React: one-click API selection prefers BeiAPI and falls back to the fastes
   try {
     await page.evaluate(() => {
       window.fixtureGatewayLatencies = {
-        'https://api.beiapi.top': null, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
+        'https://api.beiapi.top': null, 'https://api-cf.beiapi.top': 38, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
       };
     });
     await page.locator('#toggle-settings').click();
@@ -920,7 +937,7 @@ test('React: one-click API selection prefers BeiAPI and falls back to the fastes
     const list = page.getByRole('listbox');
     await list.getByText('56 ms').waitFor();
     assert.deepEqual(await list.getByRole('option').evaluateAll(options => options.map(option => option.getAttribute('aria-label'))), [
-      'https://api.dianapi.cn/v1', 'https://api.novapi.cn/v1', 'https://api.beiapi.top/v1',
+      'https://api-cf.beiapi.top/v1', 'https://api.dianapi.cn/v1', 'https://api.novapi.cn/v1', 'https://api.beiapi.top/v1',
     ]);
     assert.equal(await list.getByText('不可达', { exact: true }).count(), 1);
     assert.deepEqual(await list.getByRole('option', { selected: true }).evaluate(option =>
@@ -929,16 +946,16 @@ test('React: one-click API selection prefers BeiAPI and falls back to the fastes
     await page.keyboard.press('Escape');
     const choose = page.getByRole('button', { name: '一键选择', exact: true });
     await choose.click();
-    await page.waitForFunction(() => document.getElementById('base-url').value === 'https://api.dianapi.cn/v1');
+    await page.waitForFunction(() => document.getElementById('base-url').value === 'https://api-cf.beiapi.top/v1');
     assert.equal(await page.locator('#key').inputValue(), 'sk-saved-fixture-not-real-key');
     assert.equal(await page.evaluate(() => window.fixtureCalls.includes('configure')), false);
     await page.evaluate(() => { window.fixtureGatewayLatencies = {}; });
     await choose.click();
     await page.getByRole('button', { name: '均不可达', exact: true }).waitFor();
-    assert.equal(await page.locator('#base-url').inputValue(), 'https://api.dianapi.cn/v1');
+    assert.equal(await page.locator('#base-url').inputValue(), 'https://api-cf.beiapi.top/v1');
     await page.evaluate(() => {
       window.fixtureGatewayLatencies = {
-        'https://api.beiapi.top': 200, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
+        'https://api.beiapi.top': 200, 'https://api-cf.beiapi.top': 38, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
       };
     });
     await page.getByRole('button', { name: '均不可达', exact: true }).click();
@@ -1000,7 +1017,7 @@ test('React: saved third-party Codex gateways default to BeiAPI and retain the s
       assert.equal(await page.evaluate(() => window.fixtureState.apiKey), savedKey);
     } finally { await f.close(); }
   }
-  for (const host of ['api.beiapi.cn', 'api.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn']) {
+  for (const host of ['api.beiapi.cn', 'api.beiapi.top', 'api-cf.beiapi.top', 'api.novapi.cn', 'api.dianapi.cn']) {
     const baseUrl = `https://${host}/v1`;
     const f = await fixture({ baseUrl });
     try {
@@ -1338,6 +1355,39 @@ for (const failure of ['check', 'download']) {
       ]);
       assert.equal(downloads, failure === 'download' ? 2 : 1);
       assert.equal(expectedVersion, failure === 'download' ? '0.2.0' : undefined);
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
+
+for (const [source, expectedDownloads] of [
+  ['direct', [46]],
+  ['official', [46, 45]],
+  ['github', [46, 45, 44]],
+]) {
+  test(`updater: direct version check downloads through ${source} in priority order`, async () => {
+    const f = await fixture(); const { page } = f;
+    try {
+      await page.evaluate(source => {
+        window.fixtureUpdate = true;
+        window.fixtureMirrorCheckAvailable = true;
+        window.fixtureMirrorDownloadAvailable = true;
+        window.fixtureMirrorDownloadError = source !== 'direct';
+        window.fixtureUpdateDownloadError = source === 'github';
+        window.fixtureGitHubUpdate = true;
+        window.fixtureUpdateRestartError = true;
+      }, source);
+      await openUpdater(page);
+      await page.getByRole('button', { name: '检查更新', exact: true }).click();
+      await page.getByText('重启失败，点击重试').waitFor();
+      const [downloads, usedOfficialCheck, expectedGitHubVersion] = await page.evaluate(() => [
+        window.fixtureUpdaterDownloads,
+        window.fixtureCalls.includes('plugin:updater|check'),
+        window.fixtureExpectedGitHubVersion,
+      ]);
+      assert.deepEqual(downloads, expectedDownloads);
+      assert.equal(usedOfficialCheck, false);
+      assert.equal(expectedGitHubVersion, source === 'github' ? '0.2.0' : undefined);
       assert.deepEqual(f.errors, []);
     } finally { await f.close(); }
   });
@@ -2278,6 +2328,70 @@ test('React: Claude Desktop installation detection errors can be retried and pol
   } finally { await f.close(); }
 });
 
+test('React: Claude Desktop macOS automatically reuses a cache that appears after installation', async () => {
+  const f = await fixture(); const { page } = f;
+  try {
+    await page.clock.install();
+    await page.evaluate(() => { window.fixtureDesktopInstalled = false; });
+    await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
+    await page.getByRole('button', { name: '下载桌面版', exact: true }).click();
+    await page.waitForFunction(() => window.fixtureDesktopInstallerOpened);
+    await page.evaluate(() => {
+      window.fixtureDesktopInstalled = true;
+      window.fixtureRuntimePending = true;
+      window.dispatchEvent(new Event('focus'));
+    });
+    await page.locator('#desktop-key').fill('sk-keep-this-draft');
+    await page.evaluate(() => {
+      window.fixtureRuntimePending = false;
+      window.fixtureDesktopRuntimeMissing = true;
+      window.fixtureLocalBuild = '2.1.345/e2e7c90ab5e3';
+    });
+    await page.clock.fastForward(10000);
+    await page.getByText(/已从本机补齐 Claude Code 组件/).waitFor({ timeout: 5000 });
+    await page.clock.fastForward(30000);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'repair_claude_desktop_runtime').length), 1);
+    assert.equal(await page.locator('#desktop-key').inputValue(), 'sk-keep-this-draft');
+    assert.equal(await page.evaluate(() => window.fixtureDesktopConfigured), undefined);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: Claude Desktop macOS only retries a failed local copy on request', async () => {
+  const f = await fixture(); const { page } = f;
+  try {
+    await page.clock.install();
+    await page.evaluate(() => {
+      window.fixtureLocalBuild = '2.1.345/e2e7c90ab5e3';
+      window.fixtureDesktopRuntimeMissing = true;
+      window.fixtureDesktopRepairError = '组件校验失败';
+    });
+    await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
+    await page.getByText('组件校验失败', { exact: true }).waitFor({ timeout: 5000 });
+    await page.clock.fastForward(30000);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'repair_claude_desktop_runtime').length), 1);
+    await page.evaluate(() => { window.fixtureDesktopRepairError = null; });
+    await page.getByRole('button', { name: '关闭提示' }).click();
+    await page.getByRole('button', { name: '一键修复' }).click();
+    await page.getByText(/已从本机补齐 Claude Code 组件/).waitFor({ timeout: 5000 });
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: Claude Desktop macOS missing a matching copy keeps configuration available', async () => {
+  const f = await fixture(); const { page } = f;
+  try {
+    await page.evaluate(() => { window.fixtureDesktopRuntimeMissing = true; });
+    await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
+    await page.getByText(/本机暂无匹配的完整组件/).waitFor({ timeout: 5000 });
+    assert.equal(await page.getByRole('button', { name: '一键修复' }).count(), 0);
+    assert.equal(await page.locator('#desktop-key').isEnabled(), true);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('repair_claude_desktop_runtime')), false);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
 test('React: Claude Desktop runtime repair leaves configuration available and rechecks on focus', async () => {
   const f = await fixture({ platform: 'windows' }); const { page } = f;
   try {
@@ -2378,7 +2492,7 @@ test('React: Claude Desktop configures from a key with optional advanced control
     assert.equal(await key.getAttribute('type'), 'password');
     const configured = await page.evaluate(() => window.fixtureDesktopConfigured);
     assert.equal(configured.connection.model, 'claude-sonnet-5-5');
-    assert.equal(configured.connection.baseUrl, 'https://api.beiapi.cn');
+    assert.equal(configured.connection.baseUrl, 'https://api.beiapi.top');
     assert.equal(configured.options.modelDiscovery, true);
     assert.equal(configured.options.context1m, true);
     assert.equal(configured.options.allowAllWebsites, false);
