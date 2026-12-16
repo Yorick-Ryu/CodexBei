@@ -17,35 +17,38 @@ export function useSoftwareUpdate({ busy, run }: {
   const [nextVersion, setNextVersion] = useState("");
   const [progress, setProgress] = useState<number>();
   const update = useRef<Update | null>(null);
+  const checking = useRef<Promise<Update | null> | null>(null);
   const pending = useRef(false);
   const installed = useRef(false);
   const mounted = useRef(true);
 
-  const checkNow = useCallback(async () => {
-    if (pending.current || update.current || installed.current) return null;
-    pending.current = true;
-    setPhase("checking");
-    setMessage("");
+  const discover = useCallback(async () => {
     try {
       const candidate = await check({ timeout: 15000 });
       if (!mounted.current) { await candidate?.close(); return null; }
-      update.current = candidate;
-      setNextVersion(candidate?.version || "");
-      setPhase(candidate ? "available" : "idle");
-      setMessage("");
+      if (candidate) {
+        update.current = candidate;
+        setNextVersion(candidate.version);
+        setPhase("available");
+        setMessage("");
+      }
       return candidate;
     } catch {
-      setPhase("idle");
-      setMessage("");
       return null;
-    } finally { pending.current = false; }
+    } finally { checking.current = null; }
   }, []);
+
+  // A click during the scheduled check shares its request and still starts the download.
+  const checkNow = useCallback(() => checking.current ??= discover(), [discover]);
 
   useEffect(() => {
     mounted.current = true;
     void getVersion().then(setVersion).catch(() => {});
-    const timer = setTimeout(() => void checkNow(), 5000);
-    const interval = setInterval(() => void checkNow(), 4 * 60 * 60 * 1000);
+    const backgroundCheck = () => {
+      if (!pending.current && !update.current && !installed.current) void checkNow();
+    };
+    const timer = setTimeout(backgroundCheck, 5000);
+    const interval = setInterval(backgroundCheck, 4 * 60 * 60 * 1000);
     return () => {
       mounted.current = false;
       clearTimeout(timer); clearInterval(interval);
@@ -57,7 +60,26 @@ export function useSoftwareUpdate({ busy, run }: {
     if (pending.current || busy) return;
     // Network checks must not lock configuration behind the global busy state.
     if (!update.current && phase !== "installed") {
-      if (!await checkNow()) return;
+      pending.current = true;
+      setPhase("checking");
+      setMessage("");
+      // Keep quick responses from flashing a transient status in the dialog.
+      const timer = setTimeout(() => {
+        if (mounted.current) setMessage("检查中");
+      }, 200);
+      try {
+        if (!await checkNow()) {
+          if (mounted.current) {
+            setPhase("idle");
+            setMessage("");
+            setNextVersion("");
+          }
+          return;
+        }
+      } finally {
+        clearTimeout(timer);
+        pending.current = false;
+      }
     }
     await run(async () => {
       if (phase === "installed") {
@@ -68,7 +90,7 @@ export function useSoftwareUpdate({ busy, run }: {
         finally { pending.current = false; }
         return;
       }
-      const candidate = update.current || await checkNow();
+      const candidate = update.current;
       if (!candidate) return;
       pending.current = true;
       let verified = phase === "ready";
@@ -101,12 +123,12 @@ export function useSoftwareUpdate({ busy, run }: {
   };
 
   const working = ["checking", "downloading", "installing", "restarting"].includes(phase);
-  const status = message || ({ idle: "", checking: "检查中", available: "发现新版本", downloading: "下载中", ready: "待安装", installing: "安装中", installed: "立即重启", restarting: "重启中", error: "重试" }[phase]);
+  const status = message || ({ idle: "", checking: "", available: "发现新版本", downloading: "下载中", ready: "待安装", installing: "安装中", installed: "立即重启", restarting: "重启中", error: "重试" }[phase]);
   const available = !!nextVersion;
   const row = <button type="button" className="settings-diagnostic-row settings-update-row" aria-label="检查更新" disabled={busy || working} onClick={act} title={nextVersion ? `新版本 ${nextVersion}` : "检查更新"}>
     <span>检查更新</span>
     <span className="settings-row-tail">
-      {working && <span className={`update-ring${phase === "downloading" && progress !== undefined ? " update-ring--determinate" : ""}`} role="progressbar" aria-label="更新进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={phase === "downloading" ? progress : undefined} style={{ "--progress": `${progress || 0}%` } as CSSProperties} />}
+      {working && phase !== "checking" && <span className={`update-ring${phase === "downloading" && progress !== undefined ? " update-ring--determinate" : ""}`} role="progressbar" aria-label="更新进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={phase === "downloading" ? progress : undefined} style={{ "--progress": `${progress || 0}%` } as CSSProperties} />}
       {status && <small className="settings-update-status" role="status" aria-live="polite">{available && <span className="software-update-dot" role="img" aria-label="有新版本" />}<span>{status}{phase === "downloading" && <span className="update-percentage">{progress === undefined ? "\u00a0" : `${progress}%`}</span>}</span></small>}
       <small className="settings-update-versions" aria-label={nextVersion ? `当前版本 ${version || "未知"}，新版本 ${nextVersion}` : `当前版本 ${version || "未知"}`}>
         <span title="当前版本">{version ? `v${version}` : "版本未知"}</span>

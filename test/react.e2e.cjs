@@ -92,6 +92,7 @@ async function fixture(options = {}) {
       }
       if (cmd === 'plugin:app|version') return '0.1.0';
       if (cmd === 'plugin:updater|check') {
+        if (window.fixtureHoldUpdateCheck) await new Promise(resolve => { window.fixtureReleaseUpdateCheck = resolve; });
         if (window.fixtureUpdateCheckError) throw 'network';
         return window.fixtureUpdate ? { rid: 42, currentVersion: '0.1.0', version: '0.2.0', body: '改进更新流程', rawJson: {} } : null;
       }
@@ -1233,6 +1234,61 @@ test('React: reserved feedback slots keep fields and dialogs stable when errors 
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
+test('updater: fast Windows checks leave the settings dialog and update text unchanged', async () => {
+  const f = await fixture({ platform: 'windows' }); const { page } = f;
+  try {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await openUpdater(page);
+    const dialog = page.getByRole('dialog', { name: '设置' });
+    const before = await dialog.boundingBox();
+    await dialog.evaluate(el => {
+      window.fixtureHoldUpdateCheck = true;
+      window.fixtureSettingsChanges = [];
+      const observer = new MutationObserver(records => window.fixtureSettingsChanges.push(...records.map(r => r.type)));
+      observer.observe(el, { attributes: true, attributeFilter: ['open'] });
+      observer.observe(el.querySelector('.settings-row-tail'), { subtree: true, childList: true, characterData: true });
+    });
+    await dialog.locator('.settings-update-row').click();
+    await page.waitForFunction(() => !!window.fixtureReleaseUpdateCheck);
+    await page.evaluate(() => window.fixtureReleaseUpdateCheck());
+    await page.waitForFunction(() => !document.querySelector('.settings-update-row').disabled);
+    assert.deepEqual(await page.evaluate(() => window.fixtureSettingsChanges), []);
+    assert.deepEqual(await dialog.boundingBox(), before);
+    if (!useWebKit) assert.equal(await dialog.evaluate(el => getComputedStyle(el, '::backdrop').backdropFilter), 'none');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('updater: a click joins a silent background check and downloads once', async () => {
+  const f = await fixture({ platform: 'windows' }); const { page } = f;
+  try {
+    await page.evaluate(() => {
+      window.fixtureHoldUpdateCheck = true;
+      window.fixtureUpdate = true;
+      window.fixtureManualProgress = true;
+    });
+    await openUpdater(page);
+    const dialog = page.getByRole('dialog', { name: '设置' });
+    const before = await dialog.boundingBox();
+    await page.waitForFunction(() => !!window.fixtureReleaseUpdateCheck);
+    assert.equal(await dialog.locator('.settings-update-status, .update-ring').count(), 0);
+    const row = dialog.locator('.settings-update-row');
+    assert.equal(await row.isEnabled(), true);
+    await row.click();
+    await row.getByText('检查中', { exact: true }).waitFor();
+    assert.equal(await row.locator('.update-ring').count(), 0);
+    assert.deepEqual(await dialog.boundingBox(), before);
+    await page.evaluate(() => window.fixtureReleaseUpdateCheck());
+    await row.getByRole('progressbar').waitFor();
+    await page.waitForFunction(() => !!window.fixtureFinishDownload);
+    assert.deepEqual(await dialog.boundingBox(), before);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'plugin:updater|check').length), 1);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'plugin:updater|download').length), 1);
+    await page.evaluate(() => window.fixtureFinishDownload());
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
 test('updater: inline errors never install unverified downloads', async () => {
   const f = await fixture(); const { page } = f;
   try {

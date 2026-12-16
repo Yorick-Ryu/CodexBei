@@ -1373,6 +1373,8 @@ main[data-channel-updating] .select-trigger:disabled {
 .modal--wide { width: min(520px, calc(100vw - 32px)); }
 .modal--tall { height: 540px; }
 .modal::backdrop { top: var(--window-controls-height); background: #0006; backdrop-filter: blur(2px); }
+/* Keep the settings backdrop static while WebView2 paints update progress. */
+body[data-platform="windows"] .modal:has(.settings-list)::backdrop { backdrop-filter: none; }
 .modal-header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; }
 .modal-header h2 { margin: 0; font-size: 14px; font-weight: 550; }
 .modal-close { appearance: none; border: 0; box-shadow: none; width: 28px; height: 28px; padding: 6px; display: grid; place-items: center; color: var(--muted); background: transparent; border-radius: var(--radius-small); flex-shrink: 0; }
