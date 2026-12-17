@@ -16,7 +16,7 @@ function PickerOpenEffect({ run }: { run: () => void | (() => void) }) {
 }
 
 export function EditablePicker({
-  id, label, toggleLabel, helpId, type = "text", clearId, filterOptions = false,
+  id, label, toggleLabel, helpId, type = "text", clearId, filterOptions = false, preserveOptionOrder = false,
   value, options, disabled, required = true, onChange, onOpen, optionDetail,
 }: EditablePickerProps & {
   id: string;
@@ -26,6 +26,7 @@ export function EditablePicker({
   type?: "text" | "url";
   clearId?: string;
   filterOptions?: boolean;
+  preserveOptionOrder?: boolean;
   onOpen?: () => void | (() => void);
   optionDetail?: (option: string) => { text: string; title?: string };
 }) {
@@ -33,7 +34,7 @@ export function EditablePicker({
   const [query, setQuery] = useState("");
   const choices = filterOptions
     ? options.filter(option => option.toLowerCase().includes(query))
-    : [...new Set([value, ...options].filter(option => option.trim()))];
+    : [...new Set((preserveOptionOrder ? [...options, value] : [value, ...options]).filter(option => option.trim()))];
   const clearLabel = `清空 ${label}`;
   return <Combobox as="div" className="select-control picker-control"
     value={value} disabled={disabled} onClose={() => setQuery("")}

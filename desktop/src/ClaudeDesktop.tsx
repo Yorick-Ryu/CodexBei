@@ -13,18 +13,25 @@ import claude from "../assets/agents/claude.svg";
 import brand from "../assets/brand/codexbei.svg";
 
 const api = toolApi("claude");
+const modelFamilies = ["mythos", "fable", "opus", "sonnet", "haiku"];
 const nativeModels = (models: string[]) => {
-  const families = ["fable", "opus", "sonnet", "haiku"];
-  const rank = (model: string) => {
-    const family = model.replace(/^anthropic\//, "").match(/^claude-([^-]+)-/)?.[1];
-    const index = families.indexOf(family || "");
-    return index < 0 ? families.length : index;
-  };
-  return models.filter(name => /^(anthropic\/)?claude-(sonnet|opus|haiku|fable|mythos)-\d/.test(name))
-    .sort((a, b) => rank(a) - rank(b) || b.localeCompare(a, "en", { numeric: true }));
+  // Match the order written by claude_desktop::profile, keeping the original API identifiers.
+  return [...new Set(models)].flatMap(name => {
+    const match = name.replace(/\[1m\]$/i, "").match(/^(?:anthropic\/)?claude-([^-]+)-(\d.*)$/);
+    if (!match) return [];
+    const rank = modelFamilies.indexOf(match[1]);
+    if (rank < 0) return [];
+    const version = match[2].split("-").filter(part => /^\d+$/.test(part)).map(Number);
+    return [{ name, rank, version }];
+  }).sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    for (let i = 0; i < Math.min(a.version.length, b.version.length); i++) {
+      if (a.version[i] !== b.version[i]) return b.version[i] - a.version[i];
+    }
+    return b.version.length - a.version.length || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  }).map(model => model.name);
 };
-const preferredModel = (models: string[]) => models.filter(name => /claude-sonnet-/.test(name))
-  .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0] || models[0] || "";
+const preferredModel = (models: string[]) => models.find(name => /claude-sonnet-/.test(name)) || models[0] || "";
 export type DesktopDraft = { connection: Connection; models: string[]; modelDiscovery: boolean; context1m: boolean; allowAllWebsites: boolean; expanded: boolean; hasSavedKey: boolean; savedKey: string; addressEdited: boolean };
 export type DesktopInstallation = Awaited<ReturnType<typeof api.claudeDesktopInstallation>>;
 
@@ -295,7 +302,8 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
                   <button type="button" className="text-button" disabled={disabled || modelsLoading || !connection.apiKey.trim()}
                     onClick={() => { setAddressEdited(false); setModelRefresh(value => value + 1); }}>{modelsLoading ? "获取中…" : "刷新"}</button>
                 </div>
-                <ModelPicker required={false} value={connection.model} options={models} disabled={disabled}
+                <ModelPicker required={false} preserveOptionOrder value={connection.model}
+                  options={nativeModels([...models, connection.model])} disabled={disabled}
                   onChange={model => setConnection(current => ({ ...current, model }))} />
                 <p id="models-help" className="field-feedback" role="status" title={modelStatus || undefined}>{modelStatus}</p>
                 <div className="desktop-options">

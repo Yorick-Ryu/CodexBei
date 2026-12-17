@@ -110,7 +110,7 @@ fn profile(connection: &Connection, options: &Options) -> Result<Value> {
         let canonical = name.strip_prefix("anthropic/").unwrap_or(name);
         let mut parts = canonical.split('-').skip(1);
         let family = parts.next().unwrap_or_default();
-        let rank = ["fable", "opus", "sonnet", "haiku", "mythos"]
+        let rank = ["mythos", "fable", "opus", "sonnet", "haiku"]
             .iter()
             .position(|tier| *tier == family)
             .unwrap_or(5);
@@ -352,9 +352,13 @@ mod tests {
     fn model_selection_does_not_change_catalog_order() {
         let options = Options {
             models: vec![
+                "claude-haiku-5-5".into(),
                 "claude-sonnet-5-5".into(),
+                "claude-mythos-5-1".into(),
                 "claude-fable-5-2".into(),
                 "claude-opus-5-5".into(),
+                "claude-mythos-5-2".into(),
+                "anthropic/claude-mythos-5-10".into(),
             ],
             ..Options::default()
         };
@@ -364,7 +368,24 @@ mod tests {
         connection.model = "claude-opus-5-5".into();
         let second = profile(&connection, &options).unwrap();
         assert_eq!(first["inferenceModels"], second["inferenceModels"]);
-        assert_eq!(first["inferenceModels"][0]["name"], "claude-fable-5-2");
+        let names: Vec<_> = first["inferenceModels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "anthropic/claude-mythos-5-10",
+                "claude-mythos-5-2",
+                "claude-mythos-5-1",
+                "claude-fable-5-2",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+                "claude-haiku-5-5",
+            ]
+        );
     }
 
     #[test]

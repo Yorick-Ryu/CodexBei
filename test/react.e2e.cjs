@@ -2671,7 +2671,10 @@ test('React: Claude Desktop configures from a key with optional advanced control
   const f = await fixture(); const { page } = f;
   try {
     const original = await page.evaluate(() => JSON.stringify([window.fixtureState, window.fixtureClaude]));
-    await page.evaluate(() => { window.fixtureClaudeModels = ['claude-sonnet-4-6','claude-sonnet-5-5','claude-fable-5-2','deepseek-flash']; });
+    await page.evaluate(() => {
+      window.fixtureClaudeModels = ['claude-sonnet-4-6', 'claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2',
+        'claude-mythos-5-1', 'claude-opus-5-5', 'claude-mythos-5-2', 'anthropic/claude-mythos-5-10', 'deepseek-flash'];
+    });
     await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
     await page.locator('#claude-desktop-panel').waitFor();
     assert.equal(await page.getByLabel('启用模型发现').isVisible(), false);
@@ -2697,7 +2700,9 @@ test('React: Claude Desktop configures from a key with optional advanced control
     assert.equal(configured.options.modelDiscovery, true);
     assert.equal(configured.options.context1m, true);
     assert.equal(configured.options.allowAllWebsites, false);
-    assert.equal(configured.options.models.includes('deepseek-flash'), false);
+    const orderedModels = ['anthropic/claude-mythos-5-10', 'claude-mythos-5-2', 'claude-mythos-5-1', 'claude-fable-5-2', 'claude-opus-5-5',
+      'claude-sonnet-5-5', 'claude-sonnet-4-6', 'claude-haiku-5-5'];
+    assert.deepEqual(configured.options.models, orderedModels);
     assert.equal(await page.evaluate(() => JSON.stringify([window.fixtureState, window.fixtureClaude])), original);
     for (const width of [600, 460]) {
       await page.setViewportSize({width,height:570});
@@ -2708,7 +2713,8 @@ test('React: Claude Desktop configures from a key with optional advanced control
     assert.equal(await page.getByLabel('启用模型发现').isChecked(), true);
     assert.equal(await page.getByLabel('启用 1M 上下文').isChecked(), true);
     await page.getByRole('button', {name:'选择模型',exact:true}).click();
-    await page.getByRole('option', {name:'claude-fable-5-2',exact:true}).waitFor();
+    await page.getByRole('option', {name:'claude-haiku-5-5',exact:true}).waitFor();
+    assert.deepEqual(await page.getByRole('listbox').getByRole('option').allTextContents(), orderedModels);
     await page.keyboard.press('Escape');
     assert.equal(await page.getByRole('button',{name:'撤销上次配置',exact:true}).count(), 0);
     await page.getByRole('button', {name:'设置',exact:true}).click();
