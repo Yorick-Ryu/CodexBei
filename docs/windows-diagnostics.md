@@ -18,6 +18,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-diagno
 - `ProxyEnable=0` 时，残留 `ProxyServer` 不能证明代理启用。WinHTTP 默认直连也不能排除 PAC 或环境变量。
 - 未带密钥的 HTTP 401 表示接口可达，不代表认证、模型、WebSocket 或对话成功。curl 路由也不等于 Codex 路由。
 - `.env` 的代理检测是静态赋值扫描，不执行变量展开；重复赋值、复杂多行内容需打开文件核实。只探测明确的 loopback 端口；代理目标保留，URL 中的凭证隐藏。
+- 应用会核对所选配置与默认配置的规范路径。两者指向同一文件时只附一份配置，避免 Windows 扩展路径前缀引起误报。
 
 ## 尝试修复
 

@@ -5,6 +5,11 @@ $script = Join-Path $PSScriptRoot '../scripts/windows-diagnostics.ps1'
 function Assert([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
 }
+Assert ((Get-ConfigComparisonPath '\\?\D:\workspace\.codex\config.toml') -eq (Get-ConfigComparisonPath 'D:\workspace\.codex\config.toml')) 'An extended drive path must match CODEX_HOME.'
+Assert ((Get-ConfigComparisonPath '\\?\UNC\server\share\.codex\config.toml') -eq (Get-ConfigComparisonPath '\\server\share\.codex\config.toml')) 'An extended UNC path must retain its server and share.'
+Assert ((Get-ConfigComparisonPath '\\?\D:\other\.codex\config.toml') -ne (Get-ConfigComparisonPath 'D:\workspace\.codex\config.toml')) 'A different directory must still trigger a warning.'
+Assert ((Get-ConfigComparisonPath '\\?\D:\workspace\.codex\work.config.toml') -ne (Get-ConfigComparisonPath 'D:\workspace\.codex\config.toml')) 'A separate profile is not the default configuration.'
+
 $definitions = @(Get-ProxyDefinitions "# HTTP_PROXY=ignored`r`nexport HTTPS_PROXY='http://127.0.0.1:7890'`r`nAPI_KEY=fixture-secret`r`nno_proxy=*`r`nHTTPS_PROXY=duplicate")
 Assert ($definitions.Count -eq 3) 'Proxy parsing must exclude comments and credentials, preserving duplicate definitions.'
 Assert ($definitions[0].name -eq 'HTTPS_PROXY') 'Expected normalized name.'
@@ -37,8 +42,17 @@ try {
     $envPath = Join-Path $root '.env'
     $original = "API_KEY=fixture-secret`r`nHTTPS_PROXY=http://private-user:fixture-password@example.invalid:7890`r`nNO_PROXY=localhost`r`n"
     [IO.File]::WriteAllText($envPath, $original)
-    $raw = & $script -BaseUrl 'https://example.invalid/v1' -ConfigPath (Join-Path $root 'config.toml')
+    $config = Join-Path $root 'config.toml'
+    [IO.File]::WriteAllText($config, 'model = "fixture"')
+    $selected = if ($config -match '^[A-Z]:\\') { '\\?\' + $config } else { $config }
+    $raw = & $script -BaseUrl 'https://example.invalid/v1' -ConfigPath $selected
     $report = $raw | ConvertFrom-Json
+    Assert ($report.checks.name -notcontains '配置位置') 'Do not warn about the extended spelling of the default configuration.'
+    Assert (@($report.checks | Where-Object { $_.name -eq '所选配置文件' -and $_.status -eq 'ok' }).Count -eq 1) 'The selected file must still be detected.'
+    $other = Join-Path $root 'work.config.toml'
+    [IO.File]::WriteAllText($other, 'model = "fixture"')
+    $different = & $script -BaseUrl 'invalid' -ConfigPath $other | ConvertFrom-Json
+    Assert (@($different.checks | Where-Object { $_.name -eq '配置位置' -and $_.status -eq 'warning' }).Count -eq 1) 'A separate configuration must still produce one location warning.'
     Assert $report.hasDotEnvProxy 'The report must detect .env overrides.'
     Assert ($raw -notmatch 'fixture-secret|fixture-password|private-user') 'Report leaked private content.'
     Assert ([IO.File]::ReadAllText($envPath) -eq $original) 'Diagnostic changed .env.'

@@ -213,6 +213,35 @@ pub async fn repair(plan: RepairPlan) -> Result<RepairResult> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn comparable_config_path(path: &str) -> std::borrow::Cow<'_, str> {
+    // Only drive and UNC paths have an equivalent spelling without the prefix.
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}").into();
+    }
+    if let Some(drive) = path.strip_prefix(r"\\?\") {
+        if matches!(drive.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic()) {
+            return drive.into();
+        }
+    }
+    path.into()
+}
+
+#[cfg(any(windows, test))]
+fn same_config_path(selected: &Path, default: &Path) -> bool {
+    // The store canonicalizes the parent even before config.toml exists.
+    selected == default
+        || matches!(
+            (selected.to_str(), default.to_str()),
+            (Some(left), Some(right))
+                if comparable_config_path(left).eq_ignore_ascii_case(&comparable_config_path(right))
+        )
+        || matches!(
+            (selected.canonicalize(), default.canonicalize()),
+            (Ok(left), Ok(right)) if left == right
+        )
+}
+
 pub async fn run(base_url: &str, config_path: &Path) -> Result<Report> {
     let base_url = crate::config::endpoint(base_url)?;
     #[cfg(not(windows))]
@@ -222,21 +251,26 @@ pub async fn run(base_url: &str, config_path: &Path) -> Result<Report> {
     }
     #[cfg(windows)]
     {
-        let output = invoke_script(Action::Scan(&base_url, config_path)).await?;
+        let default_path = std::env::var_os("CODEX_HOME")
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|p| p.join(".codex")))
+            .map(|p| p.join("config.toml"));
+        let same_default = default_path
+            .as_deref()
+            .filter(|path| same_config_path(config_path, path));
+        let output =
+            invoke_script(Action::Scan(&base_url, same_default.unwrap_or(config_path))).await?;
         let mut report: Report =
             serde_json::from_slice(&output).map_err(|_| "无法读取排查报告。".to_string())?;
         report.configurations.push(configuration_snapshot(
             config_path,
             "CodexBei 当前选择的已保存配置",
         ));
-        let default_path = std::env::var_os("CODEX_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| dirs::home_dir().map(|p| p.join(".codex")))
-            .map(|p| p.join("config.toml"));
-        if let Some(path) = default_path.filter(|p| p != config_path) {
+        if let Some(path) = default_path.as_deref().filter(|_| same_default.is_none()) {
             report.configurations.push(configuration_snapshot(
-                &path,
-                "当前进程 CODEX_HOME 下的默认配置（可能与所选配置相同）",
+                path,
+                "当前进程 CODEX_HOME 下的默认配置",
             ));
         }
         Ok(report)
@@ -246,6 +280,45 @@ pub async fn run(base_url: &str, config_path: &Path) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_config_paths_match_without_requiring_the_file_to_exist() {
+        for (extended, plain) in [
+            (
+                r"\\?\D:\workspace\.codex\config.toml",
+                r"D:\workspace\.codex\config.toml",
+            ),
+            (
+                r"\\?\UNC\server\share\.codex\config.toml",
+                r"\\server\share\.codex\config.toml",
+            ),
+        ] {
+            assert!(same_config_path(Path::new(extended), Path::new(plain)));
+            assert!(same_config_path(Path::new(plain), Path::new(extended)));
+        }
+        assert_eq!(
+            comparable_config_path(r"\\?\Volume{abc}\config.toml"),
+            r"\\?\Volume{abc}\config.toml"
+        );
+    }
+
+    #[test]
+    fn canonical_and_default_paths_share_one_config_but_missing_files_do_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config.toml");
+        std::fs::write(&config, "").unwrap();
+        let nested = directory.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        assert!(same_config_path(
+            &config.canonicalize().unwrap(),
+            &nested.join("../config.toml")
+        ));
+        assert!(!same_config_path(&nested.join("a"), &nested.join("b")));
+        let other = nested.join("config.toml");
+        std::fs::write(&other, "").unwrap();
+        assert!(!same_config_path(&config, &other));
+    }
+
     #[test]
     fn repair_requires_the_latest_nonempty_scan_and_is_single_use() {
         let mut report: Report = serde_json::from_value(serde_json::json!({

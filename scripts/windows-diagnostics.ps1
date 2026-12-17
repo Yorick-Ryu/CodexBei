@@ -9,6 +9,17 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
+function Get-ConfigComparisonPath([string]$Path) {
+    # Only normalize for comparison. Keep the original path for file access and reporting.
+    if ($Path.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+        $Path = '\\' + $Path.Substring(8)
+    } elseif ($Path -match '^\\\\\?\\[A-Z]:\\') {
+        $Path = $Path.Substring(4)
+    }
+    try { return [IO.Path]::GetFullPath($Path) }
+    catch [IO.PathTooLongException] { return $Path }
+}
+
 function Get-ProxyDefinitions([string]$Text) {
     # Keep line numbers so repair can recheck the exact assignment.
     $number = 0
@@ -231,8 +242,9 @@ try {
 if ($ConfigPath) {
     if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) { Add-Check '所选配置文件' 'ok' 'EXISTS' }
     else { Add-Check '所选配置文件' 'warning' 'NOT_FOUND' }
-    if ([IO.Path]::GetFullPath($ConfigPath) -ne [IO.Path]::GetFullPath((Join-Path $homeDir 'config.toml'))) {
-        Add-Check '配置位置' 'warning' "selected=$ConfigPath; default=$(Join-Path $homeDir 'config.toml')"
+    $defaultConfig = Join-Path $homeDir 'config.toml'
+    if ((Get-ConfigComparisonPath $ConfigPath) -ne (Get-ConfigComparisonPath $defaultConfig)) {
+        Add-Check '配置位置' 'warning' "selected=$ConfigPath; default=$defaultConfig"
     }
 }
 foreach ($scope in @('Process', 'User', 'Machine')) {
