@@ -71,6 +71,6 @@ node scripts/publish-templates.cjs --token-file /absolute/path/to/cloudflare-tok
 
 不加 `--apply` 只本地校验并打包，不访问 R2。部署时先用独立 R2 凭据检查当前版本、迁移基线及对应文件，缺失则终止；不上传安装包、不切换应用最新版。修改模板时同时递增 `release` 和模板 `version`，重新发布 Worker 即可，无需重发客户端。发布前保留旧源文件；回滚配置时使用旧内容并分配新的 release/version，不能降低版本号。
 
-首次启用小北直连的版本检查和模板接口时，在部署命令中加 `--publish-routes`。令牌需要 `beiapi.cn` 和 `xiaobeiapi.com` 的 Workers Routes Read/Edit。只将 `codexbei.xiaobeiapi.com/updates/*` 和 `codexbei.xiaobeiapi.com/config/*` 接入 `codexbei-config`，安装包路径继续由现有的下载 Worker 提供。日常模板发布沿用现有路由。发布模板后，同批清单也需同步到 GitHub 默认分支，供离线于两条 Worker 线路的客户端回退。
+首次启用小北直连的版本检查和模板接口时，在部署命令中加 `--publish-routes`。令牌需要 `beiapi.cn` 和 `xiaobeiapi.com` 的 Workers Routes Read/Edit。在 `xiaobeiapi.com` 区域，将 `codexbei.xiaobeiapi.com` 和 `codexbei.beiapi.top` 的 `/updates/*`、`/config/*` 直接接入 `codexbei-config`。旧域名的页面和安装包请求由原生规则跳转，安装包仍由下载 Worker 提供。日常模板发布沿用现有路由。发布模板后，同批清单也需同步到 GitHub 默认分支，供离线于两条 Worker 线路的客户端回退。
 
 参考：[Codex 版本识别](https://learn.chatgpt.com/docs/reference/troubleshooting)、[Codex CLI 发布](https://github.com/openai/codex/releases)、[Codex 更新日志](https://learn.chatgpt.com/docs/changelog)、[Worker 自定义域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)。

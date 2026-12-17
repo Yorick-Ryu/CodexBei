@@ -36,6 +36,14 @@
     {
       "pattern": "codexbei.xiaobeiapi.com/config/*",
       "zone_name": "xiaobeiapi.com"
+    },
+    {
+      "pattern": "codexbei.beiapi.top/updates/*",
+      "zone_name": "xiaobeiapi.com"
+    },
+    {
+      "pattern": "codexbei.beiapi.top/config/*",
+      "zone_name": "xiaobeiapi.com"
     }
   ],
   "observability": {

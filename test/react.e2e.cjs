@@ -1472,6 +1472,7 @@ test('updater: inline download persists after closing settings; install and rest
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
+
 for (const failure of ['check', 'download']) {
   test(`updater: GitHub replaces a failed official ${failure}`, async () => {
     const f = await fixture(); const { page } = f;
