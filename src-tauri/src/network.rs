@@ -1,6 +1,9 @@
 use crate::config::Result;
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+pub mod gateway;
+
 pub fn client() -> Result<reqwest::Client> {
     build_client(true)
 }
@@ -16,23 +19,6 @@ fn build_client(https_only: bool) -> Result<reqwest::Client> {
         .map_err(|_| "无法初始化安全网络请求。".into())
 }
 
-pub async fn gateway_latency(client: &reqwest::Client, origin: &str) -> Option<u64> {
-    let started = Instant::now();
-    let response = client
-        .get(format!("{origin}/api/status"))
-        .header("Accept", "application/json")
-        .header("Cache-Control", "no-cache")
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await
-        .ok()?;
-    let json = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.split(';').next() == Some("application/json"));
-    (response.status().is_success() && json).then(|| started.elapsed().as_millis() as u64)
-}
 pub async fn bounded_json(mut response: reqwest::Response, limit: usize) -> Result<Value> {
     if response.content_length().is_some_and(|n| n > limit as u64) {
         return Err("响应内容过大。".into());

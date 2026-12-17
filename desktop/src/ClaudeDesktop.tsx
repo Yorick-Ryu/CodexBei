@@ -282,7 +282,8 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
               ref={element => { if (element) element.inert = !expanded; }}>
               <div className="settings-clip"><div className="settings-body desktop-options-body">
                 <label htmlFor="desktop-base-url">API 地址</label>
-                <ApiAddressPicker id="desktop-base-url" value={connection.baseUrl} disabled={disabled} required={false}
+                <ApiAddressPicker id="desktop-base-url" clearId="clear-desktop-base-url"
+                  value={connection.baseUrl} disabled={disabled} required={false}
                   onChange={baseUrl => {
                     setAddressEdited(true);
                     setModelStatus("");
