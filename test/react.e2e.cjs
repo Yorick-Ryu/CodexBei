@@ -1321,30 +1321,41 @@ test('updater: inline download persists after closing settings; install and rest
     await row.click();
     await page.getByRole('progressbar', { name: '更新进度' }).waitFor();
     await page.getByRole('button', { name: '关闭', exact: true }).click();
-    await openUpdater(page);
-    await page.getByText('安装失败，点击重试').waitFor();
+    const prompt = page.getByRole('dialog', { name: '更新已就绪' });
+    await prompt.getByRole('button', { name: '立即更新' }).click();
+    await prompt.getByText('安装失败，可以使用已下载的更新包重试。').waitFor();
     assert.equal(await page.evaluate(() => window.fixtureCalls.includes('plugin:process|restart')), false);
     await page.evaluate(() => { window.fixtureUpdateInstallError = false; window.fixtureUpdateRestartError = true; });
-    await row.click();
-    await page.getByText('重启失败，点击重试').waitFor();
+    await prompt.getByRole('button', { name: '重试安装' }).click();
+    await prompt.getByText('更新已安装，应用重启失败。').waitFor();
+    await page.evaluate(() => window.fixtureUpdateRestartError = false);
+    await prompt.getByRole('button', { name: '重新启动' }).click();
+    await page.waitForFunction(() => window.fixtureCalls.filter(c => c === 'plugin:process|restart').length === 2);
     assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'plugin:updater|download').length), 1);
-    await row.click();
-    await page.getByText('重启失败，点击重试').waitFor();
-    const installs = await page.evaluate(() => window.fixtureCalls.filter(c => c === 'plugin:updater|install').length);
-    await row.click();
-    await page.waitForFunction(() => !document.querySelector('.settings-update-row').disabled);
-    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'plugin:updater|install').length), installs);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'plugin:updater|install').length), 2);
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
-test('updater: background discovery only shows dots until user clicks', async () => {
+test('updater: background download survives tool switches and waits for confirmation after deferral', async () => {
   const f = await fixture(); const { page } = f;
   try {
-    await page.evaluate(() => window.fixtureUpdate = true);
-    await page.waitForFunction(() => !!document.querySelector('.software-update-dot'), { timeout: 10000 });
-    const calls = await page.evaluate(() => window.fixtureCalls);
-    assert.ok(!calls.includes('plugin:updater|download'));
-    assert.ok(!calls.includes('plugin:updater|install'));
+    await page.evaluate(() => { window.fixtureUpdate = true; window.fixtureManualProgress = true; });
+    await page.waitForFunction(() => !!window.fixtureFinishDownload);
+    const prompt = page.getByRole('dialog', { name: '更新已就绪' });
+    assert.equal(await prompt.isVisible(), false);
+    await page.locator('#claude-desktop-tab').click();
+    await page.evaluate(() => window.fixtureFinishDownload());
+    await prompt.getByText(/CodexBei v0.2.0/).waitFor();
+    await prompt.getByRole('button', { name: '稍后' }).click();
+    await page.locator('#claude-tab').click();
+    await openUpdater(page);
+    assert.equal(await prompt.isVisible(), false);
+    await page.getByText('待安装', { exact: true }).click();
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('plugin:updater|install')), false);
+    await prompt.getByRole('button', { name: '立即更新' }).click();
+    await page.waitForFunction(() => window.fixtureCalls.includes('plugin:process|restart'));
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'plugin:updater|download').length), 1);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'plugin:updater|install').length), 1);
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });

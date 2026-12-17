@@ -3,12 +3,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckIcon, ChevronRightIcon, CopyIcon, GearIcon } from "./icons";
 import { api, type DiagnosticReport } from "./api";
 
-export function AppSettings({ baseUrl, theme, isWindows, updateAvailable, updateRow, extraRows, historyBusy, onOpenHistory }: {
+export function AppSettings({ baseUrl, theme, isWindows, updateAvailable, updateRow, updatePrompt, extraRows, historyBusy, onOpenHistory }: {
   baseUrl: string;
   theme: ReactNode;
   isWindows: boolean;
   updateAvailable: boolean;
   updateRow: ReactNode;
+  updatePrompt: ReactNode;
   extraRows?: (close: () => void) => ReactNode;
   historyBusy: boolean;
   onOpenHistory?: () => void;
@@ -138,5 +139,6 @@ export function AppSettings({ baseUrl, theme, isWindows, updateAvailable, update
       </div>
       </>}
     </Modal>
+    {(!open || section === "settings") && updatePrompt}
   </>;
 }

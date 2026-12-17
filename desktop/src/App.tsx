@@ -662,7 +662,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
               <ToolTabs activeTool={activeTool} onChange={setActiveTool} disabled={busy && !initializing} />
               <AppSettings baseUrl={baseUrl} theme={<ThemeSelector />} updateAvailable={softwareUpdate.available}
                 isWindows={!isClaude && (inspection?.platform === "windows" || (!inspection && /Win/i.test(navigator.platform)))}
-                updateRow={softwareUpdate.row} historyBusy={busy} onOpenHistory={() => void run(async () => {
+                updatePrompt={softwareUpdate.prompt} updateRow={softwareUpdate.row} historyBusy={busy} onOpenHistory={() => void run(async () => {
                   setBackups(await api.backups());
                   setPage("history");
                 })} />
@@ -670,6 +670,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
           </div>
         )}
       </header>
+      {page === "history" && softwareUpdate.prompt}
       <div className="content-scroll" onScrollCapture={() => setActionTooltip(null)}>
         <main className={page !== "history" ? "config-main" : undefined} data-restore-ready={restoringDraft.current && !!apiKey.trim() && !!preview && !previewError && !!matching && !matching.needsSelection || undefined} data-restoring={(initializing || previewPending) && restoringDraft.current || undefined} data-channel-updating={channelUpdating || undefined} data-has-key={!!apiKey} data-has-base-url={!!baseUrl} data-template-update={!!matching?.templateUpdateAvailable}>
           {page !== "history" ? (

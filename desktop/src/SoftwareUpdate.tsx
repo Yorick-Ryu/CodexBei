@@ -1,130 +1,141 @@
 // @refresh reset
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { Modal } from "./Modal";
 import { ArrowRightIcon } from "./icons";
 
-type Phase = "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "installed" | "restarting" | "error";
+type Phase = "idle" | "checking" | "downloading" | "ready" | "installing" | "installed" | "restarting" | "error";
 
-export function useSoftwareUpdate({ busy, run }: {
-  busy: boolean;
-  run: (action: () => Promise<void>, inDialog?: boolean, clearStatus?: boolean) => Promise<void>;
-}) {
+function useUpdateSession() {
   const [version, setVersion] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState("");
   const [nextVersion, setNextVersion] = useState("");
   const [progress, setProgress] = useState<number>();
-  const update = useRef<Update | null>(null);
-  const checking = useRef<Promise<Update | null> | null>(null);
-  const pending = useRef(false);
+  const [promptOpen, setPromptOpen] = useState(false);
+  const [manualCheck, setManualCheck] = useState(false);
+  const [checkLabel, setCheckLabel] = useState(false);
+  const verified = useRef<Update | null>(null);
+  const preparing = useRef<Promise<void> | null>(null);
+  const installing = useRef(false);
   const installed = useRef(false);
   const mounted = useRef(true);
 
-  const discover = useCallback(async () => {
+  const prepare = useCallback(async () => {
+    setPhase("checking");
+    setMessage("");
     try {
-      const candidate = await check({ timeout: 15000 });
-      if (!mounted.current) { await candidate?.close(); return null; }
-      if (candidate) {
-        update.current = candidate;
-        setNextVersion(candidate.version);
-        setPhase("available");
-        setMessage("");
+      const candidate = await check({ timeout: 15000 }).catch(() => null);
+      if (!mounted.current) { await candidate?.close(); return; }
+      setNextVersion(candidate?.version || "");
+      if (!candidate) { setPhase("idle"); return; }
+      setPhase("downloading");
+      setProgress(undefined);
+      let received = 0;
+      let total = 0;
+      try {
+        await candidate.download(event => {
+          if (!mounted.current) return;
+          if (event.event === "Started") total = event.data.contentLength || 0;
+          if (event.event === "Progress") received += event.data.chunkLength;
+          if (total) setProgress(Math.min(100, Math.round(received / total * 100)));
+        }, { timeout: 120000 });
+      } catch (error) {
+        await candidate.close().catch(() => {});
+        throw error;
       }
-      return candidate;
+      if (!mounted.current) { await candidate.close(); return; }
+      verified.current = candidate;
+      setPhase("ready");
+      setPromptOpen(true);
     } catch {
-      return null;
-    } finally { checking.current = null; }
+      if (!mounted.current) return;
+      setPhase("error");
+      setMessage("下载或校验失败，点击重试");
+    }
   }, []);
 
-  // A click during the scheduled check shares its request and still starts the download.
-  const checkNow = useCallback(() => checking.current ??= discover(), [discover]);
+  const checkNow = useCallback(() => {
+    if (verified.current || installed.current) return;
+    return preparing.current ??= prepare().finally(() => { preparing.current = null; });
+  }, [prepare]);
 
   useEffect(() => {
     mounted.current = true;
     void getVersion().then(setVersion).catch(() => {});
-    const backgroundCheck = () => {
-      if (!pending.current && !update.current && !installed.current) void checkNow();
-    };
-    const timer = setTimeout(backgroundCheck, 5000);
-    const interval = setInterval(backgroundCheck, 4 * 60 * 60 * 1000);
+    const timer = setTimeout(checkNow, 5000);
+    const interval = setInterval(checkNow, 4 * 60 * 60 * 1000);
     return () => {
       mounted.current = false;
       clearTimeout(timer); clearInterval(interval);
-      void update.current?.close().catch(() => {});
+      void verified.current?.close().catch(() => {});
     };
   }, [checkNow]);
 
-  const act = async () => {
-    if (pending.current || busy) return;
-    // Network checks must not lock configuration behind the global busy state.
-    if (!update.current && phase !== "installed") {
-      pending.current = true;
-      setPhase("checking");
-      setMessage("");
-      // Keep quick responses from flashing a transient status in the dialog.
-      const timer = setTimeout(() => {
-        if (mounted.current) setMessage("检查中");
-      }, 200);
-      try {
-        if (!await checkNow()) {
-          if (mounted.current) {
-            setPhase("idle");
-            setMessage("");
-            setNextVersion("");
-          }
-          return;
-        }
-      } finally {
-        clearTimeout(timer);
-        pending.current = false;
-      }
-    }
-    await run(async () => {
-      if (phase === "installed") {
-        pending.current = true;
-        setPhase("restarting");
-        try { await relaunch(); }
-        catch { setPhase("installed"); setMessage("重启失败，点击重试"); }
-        finally { pending.current = false; }
-        return;
-      }
-      const candidate = update.current;
-      if (!candidate) return;
-      pending.current = true;
-      let verified = phase === "ready";
-      try {
-        if (!verified) {
-          setPhase("downloading"); setMessage(""); setProgress(undefined);
-          let received = 0;
-          let total = 0;
-          await candidate.download(event => {
-            if (!mounted.current) return;
-            if (event.event === "Started") total = event.data.contentLength || 0;
-            if (event.event === "Progress") received += event.data.chunkLength;
-            if (total) setProgress(Math.min(100, Math.round(received / total * 100)));
-          }, { timeout: 120000 });
-          verified = true; // The plugin has verified the package signature.
-        }
+  const checkManually = async () => {
+    setManualCheck(true);
+    const timer = setTimeout(() => setCheckLabel(true), 200);
+    try { await checkNow(); }
+    finally { clearTimeout(timer); setManualCheck(false); setCheckLabel(false); }
+  };
+
+  const install = async () => {
+    const candidate = verified.current;
+    if (installing.current || (!candidate && !installed.current)) return;
+    installing.current = true;
+    setPromptOpen(false);
+    setMessage("");
+    try {
+      if (candidate) {
         setPhase("installing");
         await candidate.install();
         installed.current = true;
-        update.current = null;
+        verified.current = null;
         await candidate.close().catch(() => {});
-        setPhase("restarting"); setMessage("");
-        await relaunch();
-      } catch {
-        setPhase(installed.current ? "installed" : verified ? "ready" : "error");
-        setMessage(installed.current ? "重启失败，点击重试" : verified ? "安装失败，点击重试" : "下载或校验失败，点击重试");
-        if (!verified) { update.current = null; await candidate.close().catch(() => {}); }
-      } finally { pending.current = false; }
-    }, false, false);
+      }
+      setPhase("restarting");
+      await relaunch();
+    } catch {
+      setPhase(installed.current ? "installed" : "ready");
+      setMessage(installed.current ? "重启失败，点击重试" : "安装失败，点击重试");
+      setPromptOpen(true);
+    } finally { installing.current = false; }
   };
 
-  const working = ["checking", "downloading", "installing", "restarting"].includes(phase);
-  const status = message || ({ idle: "", checking: "", available: "发现新版本", downloading: "下载中", ready: "待安装", installing: "安装中", installed: "立即重启", restarting: "重启中", error: "重试" }[phase]);
+  return { version, nextVersion, phase, progress, message, manualCheck, checkLabel, checkManually, promptOpen, setPromptOpen, install };
+}
+
+const UpdateContext = createContext<ReturnType<typeof useUpdateSession> | null>(null);
+
+export function SoftwareUpdateProvider({ children }: { children: ReactNode }) {
+  const session = useUpdateSession();
+  return <UpdateContext.Provider value={session}>{children}</UpdateContext.Provider>;
+}
+
+export function useSoftwareUpdate({ busy, run }: {
+  busy: boolean;
+  run: (action: () => Promise<void>, inDialog?: boolean, clearStatus?: boolean) => Promise<void>;
+}) {
+  const { version, nextVersion, phase, progress, message, manualCheck, checkLabel, checkManually, promptOpen, setPromptOpen, install } = useContext(UpdateContext)!;
+  const confirm = () => { if (!busy) void run(install, false, false); };
+  const act = () => {
+    if (busy) return;
+    if (phase === "installed" || phase === "ready") setPromptOpen(true);
+    else void checkManually();
+  };
+  const working = (phase === "checking" && manualCheck) || ["downloading", "installing", "restarting"].includes(phase);
+  const status = message || ({ idle: "", checking: checkLabel ? "检查中" : "", downloading: "下载中", ready: "待安装", installing: "安装中", installed: "立即重启", restarting: "重启中", error: "重试" }[phase]);
   const available = !!nextVersion;
+  const prompt = promptOpen && !busy && <Modal open title="更新已就绪" onClose={() => setPromptOpen(false)}>
+    {message ? <p role="alert">{phase === "installed" ? "更新已安装，应用重启失败。" : "安装失败，可以使用已下载的更新包重试。"}</p>
+      : <p>CodexBei v{nextVersion} 已下载并通过校验。现在安装并重启应用吗？</p>}
+    <div className="modal-actions">
+      <button type="button" className="secondary" onClick={() => setPromptOpen(false)}>稍后</button>
+      <button type="button" className="primary" onClick={confirm}>{phase === "installed" ? "重新启动" : message ? "重试安装" : "立即更新"}</button>
+    </div>
+  </Modal>;
   const row = <button type="button" className="settings-diagnostic-row settings-update-row" aria-label="检查更新" disabled={busy || working} onClick={act} title={nextVersion ? `新版本 ${nextVersion}` : "检查更新"}>
     <span>检查更新</span>
     <span className="settings-row-tail">
@@ -136,5 +147,5 @@ export function useSoftwareUpdate({ busy, run }: {
       </small>
     </span>
   </button>;
-  return { available, row };
+  return { available, row, prompt };
 }

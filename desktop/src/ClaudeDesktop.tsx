@@ -146,7 +146,7 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
     checkIncoming();
     return () => { active = false; void subscription.then(unlisten => unlisten()); };
   }, [initializing, installation?.installed]);
-  const update = useSoftwareUpdate({ busy, run });
+  const update = useSoftwareUpdate({ busy: busy || initializing || repairing, run });
   const isWindows = installation?.platform === "windows";
   const disabled = busy || initializing || repairing;
   const canConfigure = !disabled && installation?.installed === true;
@@ -202,7 +202,7 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
       <div className="toolbar-actions">
         <ToolTabs activeTool="claude-desktop" onChange={onChangeTool} disabled={busy} />
         <AppSettings baseUrl={connection.baseUrl} theme={<ThemeSelector />} isWindows={false}
-          updateAvailable={update.available} updateRow={update.row} historyBusy={busy || repairing}
+          updateAvailable={update.available} updatePrompt={update.prompt} updateRow={update.row} historyBusy={busy || repairing}
           extraRows={isWindows && installation?.installed ? (close) => (
             <button type="button" className="settings-diagnostic-row" disabled={repairing || busy}
               onClick={() => { close(); void repairRuntime(); }}>
