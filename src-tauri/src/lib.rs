@@ -827,25 +827,8 @@ async fn quota(tool: Option<Tool>, channel: String, state: State<'_, AppState>) 
     quota::query(source).await
 }
 #[tauri::command]
-async fn measure_api_addresses() -> Result<std::collections::BTreeMap<&'static str, Option<u64>>> {
-    let client = network::client()?;
-    let beiapi = "https://api.beiapi.top";
-    let beiapi_cf = "https://api-cf.beiapi.top";
-    let novapi = "https://api.novapi.cn";
-    let dianapi = "https://api.dianapi.cn";
-    let (beiapi_ms, beiapi_cf_ms, novapi_ms, dianapi_ms) = tokio::join!(
-        network::gateway_latency(&client, beiapi),
-        network::gateway_latency(&client, beiapi_cf),
-        network::gateway_latency(&client, novapi),
-        network::gateway_latency(&client, dianapi),
-    );
-    Ok([
-        (beiapi, beiapi_ms),
-        (beiapi_cf, beiapi_cf_ms),
-        (novapi, novapi_ms),
-        (dianapi, dianapi_ms),
-    ]
-    .into())
+async fn measure_api_address(origin: String) -> Result<network::gateway::Measurement> {
+    network::gateway::measure(&origin).await
 }
 
 #[tauri::command]
@@ -1050,7 +1033,7 @@ pub fn run() {
             check_mirror_update,
             check_github_update,
             mirror_release_update,
-            measure_api_addresses,
+            measure_api_address,
             update_template,
             choose,
             open_config_file,

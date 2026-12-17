@@ -141,3 +141,4 @@
 }
 .picker-toggle:hover:not(:disabled) { color: var(--text); }
 .picker-menu { width: var(--input-width); }
+.picker-menu[data-details] { min-width: min(400px, calc(100vw - 32px)); }

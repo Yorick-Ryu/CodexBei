@@ -15,7 +15,10 @@ let connection = { apiKey: firstConnection ? "" : "demo-preview-key", hasKey: !f
 const installations = missingInstallation ? [] : [{ id: "preview-desktop", kind: "desktop", runtimeVersion: "0.153.4", appVersion: "26.903.8094.0" }];
 mockIPC(async (cmd, raw) => {
   const args = raw as Record<string, unknown>;
-  if (cmd === "measure_api_addresses") return { [defaultClaudeAddress]: 42, "https://api-cf.beiapi.top": 58, "https://api.novapi.cn": 77, "https://api.dianapi.cn": 127 };
+  if (cmd === "measure_api_address") {
+    const samples = { [defaultClaudeAddress]: 42, "https://api-cf.beiapi.top": 58, "https://api.novapi.cn": 77, "https://api.dianapi.cn": 127 };
+    return { medianMs: samples[String(args.origin)], successes: 3, failures: [] };
+  }
   if (cmd === "incoming_tool") {
     if (!openClaudeDesktop) return null;
     openClaudeDesktop = false;

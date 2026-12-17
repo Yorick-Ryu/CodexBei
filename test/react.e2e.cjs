@@ -92,9 +92,15 @@ async function fixture(options = {}) {
         return { changed: !!window.fixtureCatalogChanged, native: !!window.fixtureCatalogNative };
       }
       if (cmd === 'plugin:app|version') return '0.1.0';
-      if (cmd === 'measure_api_addresses') return window.fixtureGatewayLatencies ?? {
-        'https://api.beiapi.top': 35, 'https://api-cf.beiapi.top': 45, 'https://api.novapi.cn': 60, 'https://api.dianapi.cn': 85,
-      };
+      if (cmd === 'measure_api_address') {
+        (window.fixtureGatewayCalls ||= []).push(args);
+        if (window.fixtureHoldGateway === args.origin) await new Promise(resolve => { window.fixtureReleaseGateway = resolve; });
+        const result = (window.fixtureGateways ?? {
+          'https://api.beiapi.top': 35, 'https://api-cf.beiapi.top': 45, 'https://api.novapi.cn': 60, 'https://api.dianapi.cn': 85,
+        })[args.origin];
+        if (result === undefined) throw 'IPC unavailable';
+        return typeof result === 'number' ? { medianMs: result, successes: 3, failures: [] } : result;
+      }
       if (cmd === 'check_mirror_update') {
         if (!window.fixtureMirrorCheckAvailable) throw 'network';
         return window.fixtureUpdate ? { rid: 45, currentVersion: '0.1.0', version: '0.2.0', rawJson: {} } : null;
@@ -872,6 +878,13 @@ test('React: API address picker offers direct and CF gateways alongside both alt
       assert.equal(await list.getByRole('option', { name: '没有匹配的预设地址' }).getAttribute('aria-disabled'), 'true');
       await address.press('Escape');
       await list.waitFor({ state: 'hidden' });
+      const clear = page.getByRole('button', { name: '清空 API 地址', exact: true });
+      assert.equal(await clear.getAttribute('aria-controls'), field.slice(1));
+      await clear.click();
+      assert.equal(await address.inputValue(), '');
+      assert.equal(await address.evaluate(input => input === document.activeElement), true);
+      assert.equal(await clear.isDisabled(), true);
+      assert.equal(await page.locator(keyField).inputValue(), savedKey);
       if (tool === 'ChatGPT') {
         assert.equal(await page.evaluate(() => window.fixtureCalls.includes('configure')), false);
       }
@@ -880,22 +893,30 @@ test('React: API address picker offers direct and CF gateways alongside both alt
   } finally { await f.close(); }
 });
 
-test('React: one-click API selection prefers BeiAPI and falls back to the fastest reachable gateway', async () => {
+test('React: one-click API selection ranks successful attempts before latency and reports failures', async () => {
   const f = await fixture({ baseUrl: 'https://api.beiapi.top/v1' }); const { page } = f;
   try {
     await page.evaluate(() => {
-      window.fixtureGatewayLatencies = {
-        'https://api.beiapi.top': null, 'https://api-cf.beiapi.top': 38, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
+      window.fixtureGateways = {
+        'https://api.beiapi.top': { medianMs: 12, successes: 2, failures: ['timeout'] },
+        'https://api-cf.beiapi.top': 38,
+        'https://api.novapi.cn': { medianMs: null, successes: 0, failures: ['connection', 'timeout', { http: 502 }] },
+        'https://api.dianapi.cn': 56,
       };
     });
     await page.locator('#toggle-settings').click();
     await page.getByRole('button', { name: '选择 API 地址', exact: true }).click();
     const list = page.getByRole('listbox');
-    await list.getByText('56 ms').waitFor();
+    await list.getByText('56 ms · 3/3 成功').waitFor();
     assert.deepEqual(await list.getByRole('option').evaluateAll(options => options.map(option => option.getAttribute('aria-label'))), [
-      'https://api-cf.beiapi.top/v1', 'https://api.dianapi.cn/v1', 'https://api.novapi.cn/v1', 'https://api.beiapi.top/v1',
+      'https://api-cf.beiapi.top/v1', 'https://api.dianapi.cn/v1', 'https://api.beiapi.top/v1', 'https://api.novapi.cn/v1',
     ]);
-    assert.equal(await list.getByText('不可达', { exact: true }).count(), 1);
+    await list.getByText('12 ms · 2/3 成功 · 超时', { exact: true }).waitFor();
+    await list.getByText('不可达 · 0/3 成功 · HTTP 502', { exact: true }).waitFor();
+    assert.match(await list.getByRole('option', { name: 'https://api.novapi.cn/v1' }).getAttribute('title'), /连接失败、超时、HTTP 502/);
+    await page.setViewportSize({ width: 460, height: 460 });
+    assert.ok(await list.getByRole('option').evaluateAll(options => options.every(option =>
+      Array.from(option.children).every(element => element.scrollWidth <= element.clientWidth))));
     assert.deepEqual(await list.getByRole('option', { selected: true }).evaluate(option =>
       Array.from(option.children, child => child.tagName.toLowerCase())), ['span', 'svg', 'small']);
     assert.equal(await page.locator('#base-url').inputValue(), 'https://api.beiapi.top/v1');
@@ -905,17 +926,69 @@ test('React: one-click API selection prefers BeiAPI and falls back to the fastes
     await page.waitForFunction(() => document.getElementById('base-url').value === 'https://api-cf.beiapi.top/v1');
     assert.equal(await page.locator('#key').inputValue(), 'sk-saved-fixture-not-real-key');
     assert.equal(await page.evaluate(() => window.fixtureCalls.includes('configure')), false);
-    await page.evaluate(() => { window.fixtureGatewayLatencies = {}; });
+    await page.evaluate(() => {
+      for (const origin in window.fixtureGateways) {
+        window.fixtureGateways[origin] = { medianMs: null, successes: 0, failures: ['timeout', 'timeout', 'timeout'] };
+      }
+    });
     await choose.click();
     await page.getByRole('button', { name: '均不可达', exact: true }).waitFor();
     assert.equal(await page.locator('#base-url').inputValue(), 'https://api-cf.beiapi.top/v1');
-    await page.evaluate(() => {
-      window.fixtureGatewayLatencies = {
-        'https://api.beiapi.top': 200, 'https://api-cf.beiapi.top': 38, 'https://api.novapi.cn': 120, 'https://api.dianapi.cn': 56,
-      };
-    });
+    await page.evaluate(() => { window.fixtureGateways = {}; });
     await page.getByRole('button', { name: '均不可达', exact: true }).click();
+    await page.getByRole('button', { name: '测速失败', exact: true }).waitFor();
+    assert.equal(await page.locator('#base-url').inputValue(), 'https://api-cf.beiapi.top/v1');
+    await page.evaluate(() => {
+      window.fixtureGateways['https://api.beiapi.top'] = { medianMs: 400, successes: 1, failures: ['timeout', 'invalidResponse'] };
+    });
+    await page.getByRole('button', { name: '测速失败', exact: true }).click();
     await page.waitForFunction(() => document.getElementById('base-url').value === 'https://api.beiapi.top/v1');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: API selection always gives the main gateway a fixed 500 ms tolerance at equal reliability', async () => {
+  const f = await fixture({ baseUrl: 'https://api.novapi.cn/v1' }); const { page } = f;
+  try {
+    await page.locator('#toggle-settings').click();
+    for (const [main, fastest, expected] of [
+      [540, 40, 'api.beiapi.top'], [541, 40, 'api.dianapi.cn'],
+      [1100, 600, 'api.beiapi.top'], [1101, 600, 'api.dianapi.cn'],
+      [1700, 1200, 'api.beiapi.top'], [1701, 1200, 'api.dianapi.cn'],
+    ]) {
+      await page.evaluate(([main, fastest]) => {
+        window.fixtureGateways = {
+          'https://api.beiapi.top': main, 'https://api-cf.beiapi.top': fastest + 10,
+          'https://api.novapi.cn': fastest + 20, 'https://api.dianapi.cn': fastest,
+        };
+      }, [main, fastest]);
+      await page.getByRole('button', { name: '一键选择', exact: true }).click();
+      await page.waitForFunction(host => document.getElementById('base-url').value === 'https://' + host + '/v1', expected);
+    }
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: API measurements appear independently, share pending work and respect manual edits', async () => {
+  const f = await fixture({ baseUrl: 'https://api.novapi.cn/v1' }); const { page } = f;
+  try {
+    await page.evaluate(() => { window.fixtureHoldGateway = 'https://api-cf.beiapi.top'; });
+    await page.locator('#toggle-settings').click();
+    await page.getByRole('button', { name: '选择 API 地址', exact: true }).click();
+    const list = page.getByRole('listbox');
+    await list.getByText('35 ms · 3/3 成功').waitFor();
+    await list.getByText('测速中…', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: '一键选择', exact: true }).click();
+    await page.locator('#base-url').fill('https://custom.example/v1');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await page.evaluate(() => window.fixtureGatewayCalls), [
+      { origin: 'https://api.beiapi.top' }, { origin: 'https://api-cf.beiapi.top' },
+      { origin: 'https://api.novapi.cn' }, { origin: 'https://api.dianapi.cn' },
+    ]);
+    await page.evaluate(() => window.fixtureReleaseGateway());
+    await page.getByRole('button', { name: '一键选择', exact: true }).waitFor();
+    assert.equal(await page.locator('#base-url').inputValue(), 'https://custom.example/v1');
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
@@ -2171,6 +2244,8 @@ test('React: Claude Desktop matches ChatGPT field spacing and reserves model fee
         labelGaps: [key, base, 'model'].map(id => Math.round(rect(`#${id}`).top - rect(`label[for="${id}"]`).bottom)),
         afterKey: Math.round(rect(`label[for="${base}"]`).top - rect(`#${key}`).bottom),
         afterBase: Math.round(rect('label[for="model"]').top - rect(`#${base}`).bottom),
+        clearOffset: rect(`#${base}`).right - rect(`#clear-${base}`).right,
+        clearGap: rect(`#${base}-toggle`).left - rect(`#clear-${base}`).right,
         feedbackHeight: rect('#models-help').height,
       };
     }, { key, base });

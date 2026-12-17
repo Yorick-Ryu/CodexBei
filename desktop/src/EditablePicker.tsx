@@ -27,7 +27,7 @@ export function EditablePicker({
   clearId?: string;
   filterOptions?: boolean;
   onOpen?: () => void | (() => void);
-  optionDetail?: (option: string) => string;
+  optionDetail?: (option: string) => { text: string; title?: string };
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -53,14 +53,16 @@ export function EditablePicker({
     <ComboboxButton id={`${id}-toggle`} className="picker-toggle" aria-label={toggleLabel} title={toggleLabel}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
     </ComboboxButton>
-    <ComboboxOptions className="select-menu picker-menu" anchor={{ to: "bottom start", gap: 6, padding: 8 }} modal={false} portal aria-label={label}>
+    <ComboboxOptions className="select-menu picker-menu" data-details={optionDetail ? true : undefined}
+      anchor={{ to: "bottom start", gap: 6, padding: 8 }} modal={false} portal aria-label={label}>
       {onOpen && <PickerOpenEffect run={onOpen} />}
-      {choices.map(option => (
-        <ComboboxOption as="div" key={option} value={option} data-testid={`select-option-${option}`} className="select-option"
-          aria-label={optionDetail ? option : undefined} aria-description={optionDetail?.(option)}>
-          {({ selected }) => <><span>{option}</span>{selected && <CheckIcon />}{optionDetail && <small className="picker-option-detail">{optionDetail(option)}</small>}</>}
-        </ComboboxOption>
-      ))}
+      {choices.map(option => {
+        const detail = optionDetail?.(option);
+        return <ComboboxOption as="div" key={option} value={option} data-testid={`select-option-${option}`} className="select-option"
+          aria-label={detail ? option : undefined} aria-description={detail?.text} title={detail?.title}>
+          {({ selected }) => <><span>{option}</span>{selected && <CheckIcon />}{detail && <small className="picker-option-detail">{detail.text}</small>}</>}
+        </ComboboxOption>;
+      })}
       {filterOptions && choices.length === 0 &&
         <ComboboxOption as="div" value="" disabled className="select-option">没有匹配的预设地址</ComboboxOption>}
     </ComboboxOptions>
