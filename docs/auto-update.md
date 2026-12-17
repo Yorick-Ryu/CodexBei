@@ -21,7 +21,7 @@
 Windows 原生构建由 `.github/workflows/build.yml` 手动触发，分别运行在 x64 和 ARM64 Windows 构建机上，执行 Rust 测试、Clippy、NSIS 静默安装、版本和架构检查；使用 `-SkipUi` 跳过应用启动及窗口检查。构建机不持有更新私钥；下载私有仓库 Actions 产物后，在本机生成更新签名与元数据：
 
 ```sh
-gh workflow run build.yml --ref <构建分支>
+gh workflow run build.yml --ref <已推送的版本标签>
 gh run download <运行ID> --dir <下载目录>
 node scripts/finalize-windows-release.cjs <下载目录> <发布目录> <构建提交SHA>
 ```
@@ -41,6 +41,10 @@ node scripts/finalize-windows-release.cjs <下载目录> <发布目录> <构建�
 - 新 Worker 的部署脚本检查 R2 当前指向、原线上版本及其文件；迁移缺失时拒绝部署。首次切换还须逐项核对历史下载清单，包含比迁移基线更早的版本。切换前保存旧 Worker 版本，供服务回滚。
 
 ## 后续发布
+
+直接在 `main` 上发布，不为每个版本新建分支。先用 `git diff <上一线上版本标签> HEAD` 核对已提交的累计改动，用 `git status --short`、`git diff` 和 `git diff --cached` 核对工作区、暂存区和新增文件。逐项验证并纳入所有已完成的客户端功能与修复，发布前说明任何未纳入的项目及原因。
+
+同步版本号后，在 `main` 的完整源码提交上打 `v<版本号>` 标签。对照上个线上标签复核最终差异。获准推送后，Windows 构建使用该标签，macOS 构建使用同一提交，核对两端构建的提交 SHA。用待发布客户端验证后台下载、签名校验后弹窗、“稍后”及从设置重新打开安装确认的流程。
 
 1. 正式版本使用 `0.1.5` 等稳定版本号。同步 `package.json`、锁文件、`src-tauri/Cargo.toml`、Cargo 锁文件、`tauri.conf.json` 和 macOS `bundleVersion` 后重新构建。不要向同版本推送不同二进制。
 2. 整理四个平台签名产物、`.update.json` 和 `SHA256SUMS`。准备一次元数据并保存，重试时沿用该文件：
