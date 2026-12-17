@@ -142,8 +142,7 @@ fn windows_third_party_dirs(local: &Path) -> Vec<PathBuf> {
 fn missing_runtime_in(dirs: &[PathBuf]) -> bool {
     !dirs.iter().any(|path| runtime_cached(path, "claude.exe"))
         && dirs.iter().any(|path| {
-            runtime_error(&path.join("logs/main.log"))
-                || runtime_dir_incomplete(path, "claude.exe")
+            runtime_error(&path.join("logs/main.log")) || runtime_dir_incomplete(path, "claude.exe")
         })
 }
 
@@ -174,8 +173,7 @@ fn install_runtime_binary(data: &Path, cli_exe: &Path, version: &str) -> Result<
     std::fs::create_dir_all(&target_dir).map_err(|_| "无法创建 Claude Code 组件目录。")?;
     std::fs::copy(cli_exe, target_dir.join("claude.exe"))
         .map_err(|_| "无法写入 claude.exe 到 Claude 数据目录。")?;
-    std::fs::write(target_dir.join(".verified"), b"")
-        .map_err(|_| "无法写入组件校验标记文件。")?;
+    std::fs::write(target_dir.join(".verified"), b"").map_err(|_| "无法写入组件校验标记文件。")?;
     Ok(target_dir)
 }
 
@@ -416,7 +414,10 @@ async fn ensure_node_exe(cache_dir: &Path) -> Result<PathBuf> {
             .await
             .map_err(|_| "无法从国内镜像下载 Node.js，请检查网络连接。")?;
         if !response.status().is_success() {
-            return Err(format!("Node.js 镜像下载失败（HTTP {}）。", response.status()));
+            return Err(format!(
+                "Node.js 镜像下载失败（HTTP {}）。",
+                response.status()
+            ));
         }
         let bytes = response
             .bytes()
@@ -436,11 +437,8 @@ async fn ensure_node_exe(cache_dir: &Path) -> Result<PathBuf> {
         "$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{escaped}','/qn','/norestart' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     );
     let mut cmd = tokio::process::Command::new(&powershell);
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(0x0800_0000);
     let status = cmd
         .status()
         .await
@@ -454,7 +452,10 @@ async fn ensure_node_exe(cache_dir: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(windows)]
-async fn install_claude_code_cli(node_exe: &Path, runtime_root: &Path) -> Result<(PathBuf, String)> {
+async fn install_claude_code_cli(
+    node_exe: &Path,
+    runtime_root: &Path,
+) -> Result<(PathBuf, String)> {
     let node_dir = node_exe.parent().ok_or("无法确定 Node.js 安装目录。")?;
     let npm_cmd = {
         let beside = node_dir.join("npm.cmd");
@@ -488,11 +489,9 @@ async fn install_claude_code_cli(node_exe: &Path, runtime_root: &Path) -> Result
             runtime_root.to_string_lossy(),
             NPM_REGISTRY_MIRROR
         );
-        cmd.env("PATH", &merged_path).args(["/c", &npm_line]);
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
+        cmd.env("PATH", &merged_path)
+            .args(["/c", &npm_line])
+            .creation_flags(0x0800_0000);
         match cmd.output().await {
             Ok(output) if output.status.success() => {
                 succeeded = true;
@@ -519,7 +518,9 @@ async fn install_claude_code_cli(node_exe: &Path, runtime_root: &Path) -> Result
         }
     }
     if !succeeded {
-        return Err(format!("通过国内镜像安装 Claude Code 组件失败：{last_error}"));
+        return Err(format!(
+            "通过国内镜像安装 Claude Code 组件失败：{last_error}"
+        ));
     }
 
     let pkg_dir = runtime_root.join("node_modules/@anthropic-ai/claude-code");
@@ -528,7 +529,12 @@ async fn install_claude_code_cli(node_exe: &Path, runtime_root: &Path) -> Result
         direct
     } else {
         find_file_recursive(&pkg_dir, "claude.exe")
-            .or_else(|| find_file_recursive(&runtime_root.join("node_modules/@anthropic-ai"), "claude.exe"))
+            .or_else(|| {
+                find_file_recursive(
+                    &runtime_root.join("node_modules/@anthropic-ai"),
+                    "claude.exe",
+                )
+            })
             .ok_or("组件已安装但未找到 claude.exe，请重试。")?
     };
 
@@ -586,13 +592,16 @@ pub async fn repair_runtime(test_root: Option<&Path>) -> Result<Value> {
             install_claude_code_cli(&node_exe, &app_data.join("claude-code-runtime")).await?;
 
         let candidates = windows_third_party_dirs(&local);
-        let mut target_roots: Vec<PathBuf> = candidates
-            .into_iter()
-            .filter(|dir| dir.is_dir())
-            .collect();
+        let mut target_roots: Vec<PathBuf> =
+            candidates.into_iter().filter(|dir| dir.is_dir()).collect();
         if target_roots.is_empty() {
             if let Some(pfn) = detect_msix_package_family().await {
-                target_roots.push(local.join("Packages").join(pfn).join("LocalCache/Local/Claude-3p"));
+                target_roots.push(
+                    local
+                        .join("Packages")
+                        .join(pfn)
+                        .join("LocalCache/Local/Claude-3p"),
+                );
             } else {
                 target_roots.push(local.join("Claude-3p"));
             }
