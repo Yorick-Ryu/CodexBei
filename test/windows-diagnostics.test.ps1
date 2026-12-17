@@ -24,6 +24,54 @@ Assert ((Format-HttpResult '' -1 8000) -eq 'HTTP 000; curl_exit=-1; elapsed=8000
 Assert ((Get-ProxyDisplay 'http://user:password@proxy.local:7890') -eq 'http://REDACTED@proxy.local:7890') 'Keep proxy destination and mask credentials.'
 Assert ((ConvertTo-NativeArgument 'a"b') -eq '"a\"b"') 'Native arguments must quote embedded quotes.'
 
+Assert ((Get-WinHttpMode 0 '直接访问(没有代理服务器)。') -eq 'DIRECT') 'Direct WinHTTP is not a proxy.'
+Assert ((Get-WinHttpMode 0 'Proxy Server(s) : 127.0.0.1:10808') -eq 'PROXY') 'Identify an explicit WinHTTP proxy.'
+Assert ((Get-WinHttpMode 0 'unrecognized') -eq 'UNKNOWN') 'Do not infer a proxy from an unknown language.'
+Assert ((Get-WinHttpDumpMode 0 "pushd winhttp`r`nreset proxy`r`npopd") -eq 'DIRECT') 'Recognize direct mode from localized netsh output.'
+Assert ((Get-WinHttpDumpMode 0 "reset proxy`nset proxy proxy-server=localhost:3128") -eq 'PROXY') 'Do not mistake a configured proxy for direct mode.'
+Assert ((Get-WinHttpDumpMode 1 'reset proxy') -eq 'UNKNOWN') 'Do not trust failed netsh output.'
+Assert ((Get-ProbeStage 28 ('000||0.008413|0.000000|0.000000|0.000000|4.014637' -split '\|')) -eq 'TCP_TIMEOUT') 'Recognize timeout after successful DNS.'
+Assert ((Get-ProbeStage 28 ('000||0|0|0|0|4' -split '\|')) -eq 'TIMEOUT') 'Missing timings cannot identify the failed phase.'
+Assert ((Get-ProbeStage 28 ('000||0.1|0.2|0|0|4' -split '\|')) -eq 'TLS_TIMEOUT') 'Separate TLS handshake from TCP.'
+Assert ((Get-ProbeStage 28 ('000||0.1|0.2|0.3|0|4' -split '\|')) -eq 'FIRST_BYTE_TIMEOUT') 'Identify first-byte timeout.'
+Assert ((Get-ProbeStage 28 ('200||0.1|0.2|0.3|0.4|4' -split '\|')) -eq 'TRANSFER_TIMEOUT') 'A partial response can time out.'
+Assert ((Get-ProbeStage 60 @('000')) -eq 'CERTIFICATE') 'Do not misdiagnose invalid certificates.'
+Assert ((Get-ProbeStage 6 @('000')) -eq 'DNS') 'Identify lookup failure.'
+& {
+    # Simulate the complete scan without using a public endpoint or a real proxy.
+    $rows = New-Object 'System.Collections.Generic.List[object]'
+    $targets = New-Object 'System.Collections.Generic.List[object]'
+    $scanTimer = [Diagnostics.Stopwatch]::StartNew()
+    $calls = New-Object 'System.Collections.Generic.List[object]'
+    function Test-EndpointTcp($Address, $Port) {
+        Assert ($Address.ToString() -eq '127.0.0.1' -and $Port -eq 8443) 'Use only the configured address and port.'
+        return 'TIMEOUT'
+    }
+    function Invoke-Bounded($File, $Arguments, $Seconds) {
+        $calls.Add($Arguments)
+        if ($healthy) { return [pscustomobject]@{ code=0; text='401|127.0.0.1|0.01|0.02|0.03|0.04|0.05' } }
+        return [pscustomobject]@{ code=28; text='000||0.008413|0.000000|0.000000|0.000000|4.014637' }
+    }
+    $healthy = $false
+    Invoke-NetworkChecks ([Uri]'https://127.0.0.1:8443/v1')
+    Assert ($rows[0].detail -match 'TCP 建连超时' -and $rows[0].status -eq 'warning') 'Show actionable advice first.'
+    Assert ($calls.Count -eq 3 -and $calls[2] -contains '-4' -and $calls[2] -contains '--noproxy') 'Only retry resolved families, directly.'
+    Assert ($rows.detail -match 'tcp=TIMEOUT' -and !$targets.Count) 'TCP failure alone must never create a repair plan.'
+    $failed = [pscustomobject]@{ stage='TCP_TIMEOUT'; ok=$false }
+    $ok = [pscustomobject]@{ stage='HTTP'; ok=$true; http='401' }
+    $partial = [pscustomobject]@{ stage='TRANSFER_TIMEOUT'; ok=$false; http='200' }
+    Assert (!(Test-ProxyCandidate $failed $failed $partial $failed)) 'Do not suggest changing proxy when the IPv4 retry already received an HTTP response.'
+    Assert (!(Test-ProxyCandidate $failed $failed $failed $partial)) 'Do not suggest changing proxy when the IPv6 retry already received an HTTP response.'
+    Assert ((Get-NetworkAdvice $failed $failed $partial $failed) -match '已收到 HTTP 响应') 'Retain evidence of a partial response.'
+    Assert ((Get-NetworkAdvice $failed $failed $ok $failed) -match 'IPv4 复测可达，IPv6 复测失败') 'Compare dual-stack routes.'
+    Assert ((Get-NetworkAdvice $ok $failed $null $null) -match '代理环境变量') 'Direct-only success needs route comparison.'
+    $healthy = $true
+    $rows.Clear()
+    $calls.Clear()
+    Invoke-NetworkChecks ([Uri]'https://127.0.0.1:8443/v1')
+    Assert ($calls.Count -eq 2 -and $rows[0].detail -match '401' -and $rows[0].status -eq 'ok') 'No extra traffic for reachable unauthenticated endpoints.'
+}
+
 $root = Join-Path ([IO.Path]::GetTempPath()) ('codexbei-diagnostic-test-' + [Guid]::NewGuid())
 [void][IO.Directory]::CreateDirectory($root)
 $names = @('CODEX_HOME', 'LOCALAPPDATA', 'CODEXBEI_PROXY_REPAIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY')
@@ -32,6 +80,70 @@ foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVari
 try {
     $env:CODEX_HOME = $root
     $env:LOCALAPPDATA = $root
+    & {
+        $rows = New-Object 'System.Collections.Generic.List[object]'
+        $targets = New-Object 'System.Collections.Generic.List[object]'
+        $scanTimer = [Diagnostics.Stopwatch]::StartNew()
+        $fixturePath = Join-Path $root '.env'
+        $internet = [pscustomobject]@{ ProxyEnable=0; ProxyServer='127.0.0.1:10808'; AutoConfigURL='' }
+        function Get-ItemProperty { return $internet }
+        function Get-LoopbackStatus { return 'CONNECTED' }
+        function Test-EndpointTcp { return 'TIMEOUT' }
+        function Test-CleanProxyEnvironment { return $clean }
+        function Invoke-Bounded($File, $Arguments, $Seconds) {
+            if ($Arguments -contains '--proxy') {
+                Assert ($Arguments -contains 'http://127.0.0.1:10808' -and $Arguments -contains 'https://127.0.0.1/v1/models') 'Only test the saved loopback HTTP proxy against the selected URL.'
+                if ($proxyWorks) { return [pscustomobject]@{code=0; text="$proxyStatus|127.0.0.1|0.01|0.02|1.41|1.90|1.91"} }
+            } elseif ($directWorks) { return [pscustomobject]@{code=0; text='401|127.0.0.1|0.01|0.02|0.03|0.04|0.05'} }
+            return [pscustomobject]@{code=28; text='000||0.008413|0|0|0|6.014637'}
+        }
+        $directWorks = $false
+        $clean = $true
+        $proxyWorks = $false
+        $url = [Uri]'https://127.0.0.1/v1'
+        Invoke-NetworkChecks $url $fixturePath
+        Assert (!$targets.Count) 'A listening port alone cannot enable proxy repair.'
+        $proxyWorks = $true
+        $proxyStatus = '403'
+        Invoke-NetworkChecks $url $fixturePath
+        Assert (!$targets.Count) 'An HTTP error other than 401 cannot justify a new proxy.'
+        $proxyStatus = '401'
+        $internet.AutoConfigURL = 'https://example.invalid/fixture.pac'
+        Invoke-NetworkChecks $url $fixturePath
+        Assert (!$targets.Count) 'Do not offer manual proxy repair when a PAC is configured.'
+        $internet.AutoConfigURL = ''
+        Invoke-NetworkChecks $url $fixturePath
+        Assert ($targets.Count -eq 1 -and $targets[0].source -eq 'addDotEnv' -and $rows[0].detail -match '10808') 'Offer a verified HTTP route.'
+        Assert (!(Test-Path -LiteralPath $fixturePath)) 'An unconfirmed scan must not create a file.'
+        $plan = @(($targets.ToArray() | ConvertTo-Json | ConvertFrom-Json))
+        $targets.Clear()
+        $directWorks = $true
+        Assert (!(Invoke-ProxyRepair $fixturePath $plan).added) 'Skip if direct connectivity recovers.'
+        $directWorks = $false
+        $proxyWorks = $false
+        Assert (!(Invoke-ProxyRepair $fixturePath $plan).added) 'Skip if the proxy stops responding.'
+        $proxyWorks = $true
+        $clean = $false
+        Assert (!(Invoke-ProxyRepair $fixturePath $plan).added) 'Do not override existing proxy variables.'
+        $clean = $true
+        $internet.ProxyServer = '127.0.0.1:9999'
+        Assert (!(Invoke-ProxyRepair $fixturePath $plan).added) 'Skip a changed proxy address.'
+        foreach ($invalid in @('http://user:pass@127.0.0.1:10808','remote:10808','socks5://127.0.0.1:10808','127.0.0.1:65536')) {
+            $internet.ProxyServer = $invalid
+            Assert ($null -eq (Get-SavedHttpProxy)) 'Reject ambiguous or unsupported proxy settings.'
+        }
+        $internet.ProxyServer = '127.0.0.1:10808'
+        Assert (!(Test-Path -LiteralPath $fixturePath)) 'Skipped operations must not write.'
+        [IO.File]::WriteAllText($fixturePath,'KEEP=fixture')
+        Assert (!(Invoke-ProxyRepair $fixturePath $plan).added -and [IO.File]::ReadAllText($fixturePath) -ceq 'KEEP=fixture') 'Never overwrite a file created after the scan.'
+        [IO.File]::Delete($fixturePath)
+        $proxyStatus = '200'
+        $result = Invoke-ProxyRepair $fixturePath $plan
+        Assert ($result.added -and !$result.failed -and (Read-DotEnv $fixturePath) -ceq "HTTPS_PROXY=http://127.0.0.1:10808`r`n") 'Create only a single verified HTTPS_PROXY assignment.'
+        Invoke-NetworkChecks $url $fixturePath
+        Assert (!$targets.Count -and $rows[0].detail -match '保持代理运行') 'A recheck must show the working Codex proxy without another write.'
+        [IO.File]::Delete($fixturePath)
+    }
     # Keep SystemRoot intact: ARM64 .NET Framework needs it to load System.Web for JSON.
     $missingTool = Invoke-Bounded (Join-Path $root 'missing-tool.exe') @()
     Assert ($missingTool.code -eq -1) 'Missing native tools must return a failed probe.'
@@ -70,6 +182,7 @@ try {
     $listener.Start()
     try {
         $port = $listener.LocalEndpoint.Port
+        Assert ((Test-EndpointTcp ([Net.IPAddress]::Loopback) $port) -eq 'CONNECTED') 'A listening endpoint must pass the bounded TCP probe.'
         $local = "http://127.0.0.1:$port"
         Inspect-Proxy '环境变量：User' HTTP_PROXY $local
         Assert ($targets.Count -eq 0) 'A running proxy must not be offered for repair.'

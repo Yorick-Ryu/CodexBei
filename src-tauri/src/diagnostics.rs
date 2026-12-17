@@ -21,6 +21,8 @@ struct RepairTarget {
     name: String,
     value: String,
     line: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -29,6 +31,8 @@ pub struct RepairResult {
     commented: usize,
     removed: Vec<String>,
     failed: usize,
+    #[serde(default)]
+    added: bool,
 }
 
 // Only a one-use id crosses back from the webview. Paths, variables and values
@@ -317,6 +321,32 @@ mod tests {
         let other = nested.join("config.toml");
         std::fs::write(&other, "").unwrap();
         assert!(!same_config_path(&config, &other));
+    }
+
+    #[test]
+    fn verified_proxy_plan_keeps_the_scanned_endpoint_and_reads_the_repair_result() {
+        let target = serde_json::json!({
+            "source": "addDotEnv", "name": "HTTPS_PROXY", "line": 0,
+            "value": "http://127.0.0.1:10808", "target": "https://example.invalid/v1/models"
+        });
+        let mut report: Report = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "hasDotEnvProxy": false, "checks": [],
+            "repairTargets": [target]
+        }))
+        .unwrap();
+        let mut pending = PendingRepair::default();
+        pending.record(&mut report);
+        let id = report.repair_id.unwrap();
+        let plan = pending.take(&id).unwrap();
+        assert_eq!(
+            serde_json::to_value(plan.0).unwrap(),
+            serde_json::json!([target])
+        );
+        assert!(pending.take(&id).is_err());
+        let result: RepairResult =
+            serde_json::from_str(r#"{"commented":0,"removed":[],"failed":0,"added":true}"#)
+                .unwrap();
+        assert!(result.added);
     }
 
     #[test]

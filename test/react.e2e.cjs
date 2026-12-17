@@ -137,7 +137,9 @@ async function fixture(options = {}) {
       if (cmd === 'repair_windows_proxy') {
         window.fixtureRepairId = args.repairId;
         if (window.fixtureRepairError) throw '未能确认修复结果。';
+        const adding = window.fixtureRepairTargets?.[0]?.source === 'addDotEnv';
         window.fixtureRepairTargets = [];
+        if (adding) return { commented: 0, removed: [], failed: 0, added: true };
         return { commented: 1, removed: ['HTTPS_PROXY'], failed: 0 };
       }
       if (cmd === 'windows_diagnostics') {
@@ -1901,6 +1903,33 @@ test('React: Windows proxy repair requires eligible targets and confirmation, th
     assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'windows_diagnostics').length), 4);
     assert.equal(await button('尝试修复').count(), 0);
     assert.match(await page.locator('.diagnostic-feedback').innerText(), /已注释 .env.*已清除 1 个用户变量.*重新打开 Codex/);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: Windows verified local proxy needs confirmation before creating Codex .env', async () => {
+  const f = await fixture({ platform: 'windows' }); const { page } = f;
+  try {
+    const button = name => page.getByRole('button', { name, exact: true });
+    await page.evaluate(() => {
+      window.fixtureRepairTargets = [{ source: 'addDotEnv', name: 'HTTPS_PROXY', line: 0, value: 'http://127.0.0.1:10808' }];
+    });
+    await button('设置').click();
+    await button('问题排查').click();
+    await button('开始排查').click();
+    await button('尝试修复').click();
+    await page.setViewportSize({ width: 460, height: 460 });
+    assert.match(await page.locator('.diagnostic-targets').innerText(), /新建 Codex .env[\s\S]*HTTPS_PROXY=http:\/\/127\.0\.0\.1:10808/);
+    assert.match(await page.locator('dialog[open]').innerText(), /你信任的代理/);
+    await page.screenshot({ path: path.join(output, 'windows-add-proxy-confirm.png') });
+    await button('取消').click();
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('repair_windows_proxy')), false);
+    await button('尝试修复').click();
+    await button('确认修复').click();
+    await button('再次排查').waitFor();
+    assert.match(await page.locator('.diagnostic-feedback').innerText(), /已在 Codex .env 中设置 HTTPS_PROXY.*重新打开 Codex/);
+    assert.equal(await button('尝试修复').count(), 0);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'windows_diagnostics').length), 2);
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
