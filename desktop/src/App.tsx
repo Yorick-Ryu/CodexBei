@@ -66,7 +66,8 @@ const configureFirstNotice = "请点击一键配置";
 function isBeiApiGateway(baseUrl: string | null) {
   if (!baseUrl) return false;
   try {
-    return apiOrigins.includes(new URL(baseUrl).origin);
+    const origin = new URL(baseUrl).origin;
+    return apiOrigins.includes(origin) || origin === "https://api.beiapi.cn";
   } catch {
     return false;
   }

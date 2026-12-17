@@ -1,5 +1,6 @@
 const { validateAppRelease, handleUpdate } = require('./updates.cjs');
-const origin = 'https://codexbei.beiapi.cn';
+const origin = 'https://codexbei.beiapi.top';
+const legacyOrigin = 'https://codexbei.beiapi.cn';
 const currentKey = 'releases/current.json';
 const immutable = 'public, max-age=31536000, immutable';
 const versionPattern = '(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)';
@@ -25,7 +26,7 @@ function validateSnapshot(snapshot) {
   for (const artifact of Object.values(release.platforms)) {
     const url = new URL(artifact.url);
     const key = url.pathname.slice(1);
-    if (url.origin !== origin || url.search || !key.startsWith(prefix) || !binaryPath.test(key)) throw Error('Update URL must use its immutable release directory');
+    if (![origin, legacyOrigin].includes(url.origin) || url.search || !key.startsWith(prefix) || !binaryPath.test(key)) throw Error('Update URL must use its immutable release directory');
     required.push(key, key + '.sig');
   }
   if (required.some(key => !keys.has(key))) throw Error('Incomplete release snapshot');
@@ -80,7 +81,13 @@ async function handleRelease(request, bucket) {
   if (url.protocol !== 'https:') return json('https_required', 400);
   if (!['GET', 'HEAD'].includes(request.method)) return json('method_not_allowed', 405);
   try {
-    if (url.pathname.startsWith('/updates/')) return handleUpdate(request, (await readCurrent(bucket)).release);
+    if (url.pathname.startsWith('/updates/')) {
+      const { release } = await readCurrent(bucket);
+      const platforms = Object.fromEntries(Object.entries(release.platforms).map(([target, artifact]) => [
+        target, { ...artifact, url: new URL(new URL(artifact.url).pathname, origin).href },
+      ]));
+      return handleUpdate(request, { ...release, platforms });
+    }
     const key = url.pathname.slice(1);
     if (binaryPath.test(key) || assetPath.test(key)) return await serveObject(request, bucket, key);
     if (url.pathname === '/downloads') return new Response(null, { status: 308, headers: { Location: '/downloads/', 'Cache-Control': 'no-store' } });
@@ -96,4 +103,4 @@ async function handleRelease(request, bucket) {
   } catch { return json('release_unavailable', 503); }
 }
 
-module.exports = { origin, currentKey, immutable, installers, binaryPath, validateSnapshot, handleRelease };
+module.exports = { origin, legacyOrigin, currentKey, immutable, installers, binaryPath, validateSnapshot, handleRelease };

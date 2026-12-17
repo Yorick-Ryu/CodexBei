@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+mod macos;
+
 use crate::config::Result;
 #[cfg(any(target_os = "macos", windows))]
 use crate::versions;
@@ -184,7 +187,7 @@ fn missing_runtime() -> bool {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn missing_runtime() -> bool {
     false
 }
@@ -301,15 +304,34 @@ pub async fn inspect(test_root: Option<&Path>) -> Result<Value> {
     } else {
         installed().await?
     };
+    #[cfg(target_os = "macos")]
+    let cache = if detected && test_root.is_none() {
+        macos::inspect(&macos::support()?)
+    } else {
+        macos::Cache::Unknown
+    };
+    #[cfg(target_os = "macos")]
+    let (local_build, pending) = match &cache {
+        macos::Cache::Local { version, build } => (Some(format!("{version}/{build}")), false),
+        macos::Cache::Unknown if detected && test_root.is_none() => (None, true),
+        _ => (None, false),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (local_build, pending) = (None::<String>, false);
     let runtime_missing = detected
         && match test_root {
             Some(root) => root.join("claude-desktop-runtime-missing").is_file(),
+            #[cfg(target_os = "macos")]
+            None => local_build.is_some() || cache == macos::Cache::Missing,
+            #[cfg(not(target_os = "macos"))]
             None => missing_runtime(),
         };
     Ok(json!({
         "installed": detected,
         "platform": std::env::consts::OS,
         "runtimeMissing": runtime_missing,
+        "localRuntimeBuild": local_build,
+        "runtimePending": pending,
     }))
 }
 
@@ -589,9 +611,16 @@ pub async fn repair_runtime(test_root: Option<&Path>) -> Result<Value> {
         }))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        Err("Claude Code 组件自动修复目前仅支持 Windows。".into())
+        let base = macos::support()?;
+        tokio::task::spawn_blocking(move || macos::repair(&base))
+            .await
+            .map_err(|_| "本地组件修复任务中断。".to_string())?
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Err("当前系统不支持 Claude Code 组件修复。".into())
     }
 }
 

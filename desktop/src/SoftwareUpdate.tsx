@@ -1,12 +1,65 @@
 // @refresh reset
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { check, type Update } from "@tauri-apps/plugin-updater";
+import { invoke } from "@tauri-apps/api/core";
+import { check, Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { Modal } from "./Modal";
 import { ArrowRightIcon } from "./icons";
 
 type Phase = "idle" | "checking" | "downloading" | "ready" | "installing" | "installed" | "restarting" | "error";
+
+async function checkGitHubUpdate(expectedVersion?: string) {
+  const metadata = await invoke<ConstructorParameters<typeof Update>[0] | null>(
+    "check_github_update", { expectedVersion },
+  );
+  return metadata ? new Update(metadata) : null;
+}
+
+type Metadata = ConstructorParameters<typeof Update>[0];
+
+async function findUpdate() {
+  try {
+    const metadata = await invoke<Metadata | null>("check_mirror_update");
+    return { candidate: metadata ? new Update(metadata) : null, github: false };
+  } catch {
+    try { return { candidate: await check({ timeout: 15000 }), github: false }; }
+    catch { return { candidate: await checkGitHubUpdate(), github: true }; }
+  }
+}
+
+// Return ownership of the verified package, closing every unused source.
+async function downloadUpdate(candidate: Update, github: boolean, progress: (value?: number) => void) {
+  const download = async (source: Update) => {
+    let received = 0;
+    let total = 0;
+    progress(undefined);
+    await source.download(event => {
+      if (event.event === "Started") total = event.data.contentLength || 0;
+      if (event.event === "Progress") received += event.data.chunkLength;
+      if (total) progress(Math.min(100, Math.round(received / total * 100)));
+    }, { timeout: 120000 });
+    return source;
+  };
+  const mirror = await invoke<Metadata | null>("mirror_release_update", { rid: candidate.rid }).catch(() => null);
+  if (mirror) {
+    const direct = new Update(mirror);
+    try {
+      await download(direct);
+      await candidate.close().catch(() => {});
+      return direct;
+    } catch { await direct.close().catch(() => {}); }
+  }
+  try { return await download(candidate); }
+  catch (failure) {
+    await candidate.close().catch(() => {});
+    if (github) throw failure;
+    const fallback = await checkGitHubUpdate(candidate.version);
+    if (!fallback) throw failure;
+    try { return await download(fallback); }
+    catch (error) { await fallback.close().catch(() => {}); throw error; }
+  }
+}
 
 function useUpdateSession() {
   const [version, setVersion] = useState("");
@@ -27,27 +80,16 @@ function useUpdateSession() {
     setPhase("checking");
     setMessage("");
     try {
-      const candidate = await check({ timeout: 15000 }).catch(() => null);
+      const { candidate, github } = await findUpdate().catch(() => ({ candidate: null, github: false }));
       if (!mounted.current) { await candidate?.close(); return; }
       setNextVersion(candidate?.version || "");
       if (!candidate) { setPhase("idle"); return; }
       setPhase("downloading");
-      setProgress(undefined);
-      let received = 0;
-      let total = 0;
-      try {
-        await candidate.download(event => {
-          if (!mounted.current) return;
-          if (event.event === "Started") total = event.data.contentLength || 0;
-          if (event.event === "Progress") received += event.data.chunkLength;
-          if (total) setProgress(Math.min(100, Math.round(received / total * 100)));
-        }, { timeout: 120000 });
-      } catch (error) {
-        await candidate.close().catch(() => {});
-        throw error;
-      }
-      if (!mounted.current) { await candidate.close(); return; }
-      verified.current = candidate;
+      const downloaded = await downloadUpdate(candidate, github, value => {
+        if (mounted.current) setProgress(value);
+      });
+      if (!mounted.current) { await downloaded.close(); return; }
+      verified.current = downloaded;
       setPhase("ready");
       setPromptOpen(true);
     } catch {
