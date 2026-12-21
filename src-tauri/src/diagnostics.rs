@@ -218,7 +218,7 @@ pub async fn repair(plan: RepairPlan) -> Result<RepairResult> {
 }
 
 #[cfg(any(windows, test))]
-fn comparable_config_path(path: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn comparable_config_path(path: &str) -> std::borrow::Cow<'_, str> {
     // Only drive and UNC paths have an equivalent spelling without the prefix.
     if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
         return format!(r"\\{unc}").into();

@@ -44,6 +44,14 @@ pub enum ModelChannel {
     Api,
     Official,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogAction {
+    Preserve,
+    Local,
+    Native,
+    Confirm,
+}
+
 impl ModelChannel {
     fn as_str(self) -> &'static str {
         match self {
@@ -376,6 +384,7 @@ fn preset(
     template: &Json,
     provider: &str,
     channel: ModelChannel,
+    include_catalog: bool,
 ) -> Json {
     let mut fields = template["set"].clone();
     fields["model"] = json!(connection.model);
@@ -384,9 +393,12 @@ fn preset(
     custom["experimental_bearer_token"] = json!(connection.api_key);
     custom["http_headers"]["x-openai-actor-authorization"] = json!(connection.base_url);
     custom["requires_openai_auth"] = json!(keep);
-    if crate::templates::native_catalog(template) && channel == ModelChannel::Api {
+    let native = include_catalog
+        && channel == ModelChannel::Api
+        && crate::templates::native_catalog(template);
+    if native {
         custom["model_catalog_url"] = json!(format!("{}/models", connection.base_url));
-    } else if channel == ModelChannel::Official {
+    } else {
         custom.as_object_mut().unwrap().remove("model_catalog_url");
     }
     let provider_fields = custom.take();
@@ -396,7 +408,7 @@ fn preset(
     } else {
         provider
     });
-    if channel == ModelChannel::Official {
+    if !native {
         if let Some(features) = fields.get_mut("features").and_then(Json::as_object_mut) {
             features.remove("api_key_model_discovery");
             if features.is_empty() {
@@ -412,6 +424,7 @@ pub fn preview(
     keep: bool,
     channel: &str,
     template: &Json,
+    include_catalog: bool,
 ) -> Result<String> {
     let c = Connection {
         base_url: endpoint(base_url)?,
@@ -427,9 +440,20 @@ pub fn preview(
     };
     merge(
         doc.as_item_mut(),
-        &preset(&c, keep, template, &provider_id, channel),
+        &preset(&c, keep, template, &provider_id, channel, include_catalog),
     )?;
     Ok(doc.to_string())
+}
+fn preserve_existing_preferences(fields: &mut Json, doc: &DocumentMut) {
+    for key in [
+        "model_reasoning_effort",
+        "model_reasoning_summary",
+        "disable_response_storage",
+    ] {
+        if doc.get(key).is_some() {
+            fields.as_object_mut().unwrap().remove(key);
+        }
+    }
 }
 fn patch(
     before: Option<&[u8]>,
@@ -437,6 +461,7 @@ fn patch(
     keep: bool,
     template: &Json,
     channel: ModelChannel,
+    preserve_preferences: bool,
 ) -> Result<Vec<u8>> {
     crate::templates::validate(template)?;
     let mut doc = document(before)?;
@@ -478,7 +503,11 @@ fn patch(
     let provider = providers::for_write(&doc, &c.base_url)?;
     let transport =
         item(&doc, &["model_providers", &provider, "supports_websockets"]).and_then(Item::as_bool);
-    let mut fields = preset(c, keep, template, &provider, channel);
+    // Only attach_native_catalog may change discovery settings after the user decides.
+    let mut fields = preset(c, keep, template, &provider, channel, false);
+    if preserve_preferences {
+        preserve_existing_preferences(&mut fields, &doc);
+    }
     if let Some(enabled) = transport {
         fields["model_providers"][&provider]["supports_websockets"] = json!(enabled);
     }
@@ -647,11 +676,20 @@ impl Store {
         }
         Ok(())
     }
-    pub fn attach_native_catalog(&mut self, id: &str, connection: &Connection) -> Result<bool> {
+    pub fn attach_native_catalog(
+        &mut self,
+        id: &str,
+        connection: &Connection,
+        confirmed: bool,
+    ) -> Result<bool> {
         let plan = self.plans.get(id).ok_or_else(|| err("配置预览已过期。"))?;
-        // Read originals from the pre-template document, not values already materialized by prepare.
-        let before_doc = document(plan.before.as_deref())?;
-        let mut original = before_doc.clone();
+        let mut original = document(plan.before.as_deref())?;
+        // Check the active override before restoring any previously suspended catalog.
+        if !confirmed && self.custom_catalog(&original) {
+            return Err(err(
+                "检测到自定义 model_catalog_json，请在一键配置中确认是否切换。",
+            ));
+        }
         self.restore_native(&mut original)?;
         let mut doc = document(Some(&plan.after))?;
         let provider = doc
@@ -660,21 +698,6 @@ impl Store {
             .filter(|p| *p != "openai")
             .ok_or_else(|| err("当前未使用 API 通道。"))?
             .to_owned();
-        let current = original.get("model_catalog_json").and_then(Item::as_str);
-        // Never silently take over a user-owned static catalog.
-        let already_native = self.native_state()?.is_some_and(|s| {
-            item(
-                &before_doc,
-                &["model_providers", &s.provider, "model_catalog_url"],
-            )
-            .and_then(Item::as_str)
-                == Some(s.url.as_str())
-        });
-        if current.is_some_and(|p| !self.managed_catalog(Path::new(p))) && !already_native {
-            return Err(err(
-                "检测到自定义 model_catalog_json，请先移除该设置后使用原生模型发现。",
-            ));
-        }
         let saved = NativeCatalogState {
             provider: provider.clone(),
             url: format!("{}/models", endpoint(&connection.base_url)?),
@@ -688,14 +711,6 @@ impl Store {
                 .and_then(Item::as_bool),
             previous_catalog: self.original_catalog(&original)?,
         };
-        // A static override wins over discovery, so only the managed override is suspended.
-        if let Some(path) = doc.get("model_catalog_json").and_then(Item::as_str) {
-            if !self.managed_catalog(Path::new(path)) {
-                return Err(err(
-                    "检测到自定义 model_catalog_json，请先移除该设置后使用原生模型发现。",
-                ));
-            }
-        }
         doc.remove("model_catalog_json");
         merge(
             doc.as_item_mut(),
@@ -731,7 +746,7 @@ impl Store {
             == Some(catalog))
     }
     fn managed_catalog(&self, path: &Path) -> bool {
-        if self.catalog_path().ok().as_deref() == Some(path) {
+        if self.same_catalog_path(path) {
             return path.with_extension("previous.json").is_file();
         }
         let legacy = path.parent() == Some(self.root.join("catalogs").as_path());
@@ -753,6 +768,32 @@ impl Store {
             && hash.is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
             && path.with_extension("previous.json").is_file()
     }
+    fn same_catalog_path(&self, path: &Path) -> bool {
+        let Some(expected) = self.catalog_path().ok() else {
+            return false;
+        };
+        #[cfg(windows)]
+        {
+            let normalize = |p: &Path| {
+                let text = p.to_string_lossy().replace('/', r"\");
+                crate::diagnostics::comparable_config_path(&text).into_owned()
+            };
+            normalize(path).eq_ignore_ascii_case(&normalize(&expected))
+        }
+        #[cfg(not(windows))]
+        {
+            path == expected
+        }
+    }
+    fn custom_catalog(&self, doc: &DocumentMut) -> bool {
+        doc.get("model_catalog_json")
+            .and_then(Item::as_str)
+            .is_some_and(|value| {
+                let path = Path::new(value);
+                // Early releases wrote the standard file without a recovery marker.
+                !self.same_catalog_path(path) && !self.managed_catalog(path)
+            })
+    }
     fn original_catalog(&self, doc: &DocumentMut) -> Result<Option<String>> {
         let current = doc.get("model_catalog_json").and_then(Item::as_str);
         if let Some(path) = current {
@@ -762,8 +803,23 @@ impl Store {
                     .ok_or_else(|| err("模型目录恢复信息缺失，已保留配置。"))?;
                 return serde_json::from_slice(&bytes).map_err(|_| err("模型目录恢复信息无效。"));
             }
+            if self.same_catalog_path(path) {
+                return Ok(None);
+            }
         }
         Ok(current.map(str::to_owned))
+    }
+    pub fn catalog_action(&self, channel: ModelChannel, native: bool) -> Result<CatalogAction> {
+        if channel == ModelChannel::Official {
+            return Ok(CatalogAction::Preserve);
+        }
+        let doc = document(read(&self.target(&self.selected)?)?.as_deref())?;
+        Ok(match (native, self.custom_catalog(&doc)) {
+            (true, true) => CatalogAction::Confirm,
+            (true, false) => CatalogAction::Native,
+            (false, true) => CatalogAction::Preserve,
+            (false, false) => CatalogAction::Local,
+        })
     }
     pub fn attach_catalog(
         &mut self,
@@ -893,7 +949,8 @@ impl Store {
         let channel = configuration_channel(&doc, channel);
         let base_url = endpoint(base_url)?;
         let provider = providers::for_write(&doc, &base_url)?;
-        let shown = preview(&base_url, model, keep, channel.as_str(), template)?;
+        let custom = channel == ModelChannel::Api && self.custom_catalog(&doc);
+        let shown = preview(&base_url, model, keep, channel.as_str(), template, !custom)?;
         let mut value: Json = toml_edit::de::from_str(&shown).map_err(|_| err("配置预览无效。"))?;
         let fields = value["model_providers"]["custom"].take();
         value["model_providers"] = json!({ &provider: fields });
@@ -904,7 +961,11 @@ impl Store {
         }
         if channel == ModelChannel::Api {
             value["model_provider"] = json!(provider);
-            if !crate::templates::native_catalog(template) {
+            if custom {
+                // Until the user opts in, the preview reflects the current static override.
+                preserve_existing_preferences(&mut value, &doc);
+                value["model_catalog_json"] = json!(doc["model_catalog_json"].as_str());
+            } else if !crate::templates::native_catalog(template) {
                 value["model_catalog_json"] = json!(self
                     .catalog_path()?
                     .to_str()
@@ -953,6 +1014,7 @@ impl Store {
         let doc = document(read(&self.target(&self.selected)?)?.as_deref())?;
         Ok(configuration_channel(&doc, selected))
     }
+    #[cfg(test)]
     pub fn prepare(
         &mut self,
         c: Connection,
@@ -1004,6 +1066,7 @@ impl Store {
             keep,
             template,
             channel,
+            channel == ModelChannel::Api && self.custom_catalog(&doc),
         )?;
         if let Some(speed) = speed {
             let mut configured = document(Some(&after))?;
@@ -1581,7 +1644,7 @@ mod tests {
         let (_dir, mut s) = store();
         let c = connection();
         let plan = s.prepare(c.clone(), false, &template(), None).unwrap();
-        s.attach_native_catalog(&plan, &c).unwrap();
+        s.attach_native_catalog(&plan, &c, false).unwrap();
         s.apply_with_backup(&plan, false).unwrap();
         let revision = s.inspect().unwrap()["revision"]
             .as_str()
@@ -1920,7 +1983,7 @@ mod tests {
             s.apply(&id).unwrap();
             let t = if native {
                 let id = s.prepare_api_switch().unwrap();
-                s.attach_native_catalog(&id, &c).unwrap();
+                s.attach_native_catalog(&id, &c, false).unwrap();
                 s.apply(&id).unwrap();
                 serde_json::from_str::<Json>(include_str!("../../templates/bootstrap.json"))
                     .unwrap()["templates"][1]
@@ -1947,6 +2010,163 @@ mod tests {
         }
     }
     #[test]
+    fn native_catalog_migrates_legacy_canonical_catalog_without_state_marker() {
+        let (_dir, mut s) = store();
+        let catalog_path = s.catalog_path().unwrap();
+        fs::write(&catalog_path, r#"{"models":[{"slug":"gpt-6-sol"}]}"#).unwrap();
+        fs::write(
+            &s.selected,
+            format!("model_catalog_json = {:?}\n", catalog_path),
+        )
+        .unwrap();
+        let native = serde_json::from_str::<Json>(include_str!("../../templates/bootstrap.json"))
+            .unwrap()["templates"][1]
+            .clone();
+        let c = connection();
+        assert_eq!(
+            s.catalog_action(ModelChannel::Api, true).unwrap(),
+            CatalogAction::Native
+        );
+        let plan = s
+            .prepare(c.clone(), false, &native, Some(ModelChannel::Api))
+            .unwrap();
+        assert!(s.attach_native_catalog(&plan, &c, false).unwrap());
+        s.apply(&plan).unwrap();
+        let doc = document(read(&s.selected).unwrap().as_deref()).unwrap();
+        assert!(doc.get("model_catalog_json").is_none());
+        assert_eq!(
+            doc["model_providers"]["custom"]["model_catalog_url"].as_str(),
+            Some("https://example.com/v1/models")
+        );
+        assert!(catalog_path.exists());
+        s.switch_channel("official").unwrap();
+        let doc = document(read(&s.selected).unwrap().as_deref()).unwrap();
+        assert!(doc.get("model_catalog_json").is_none());
+    }
+    #[test]
+    fn custom_catalog_choice_is_independent_of_api_configuration() {
+        for (native, confirmed) in [(true, false), (true, true), (false, false)] {
+            let (_dir, mut s) = store();
+            let file = s.selected.with_file_name("my-models.json");
+            fs::write(&file, b"original content").unwrap();
+            fs::write(
+                &s.selected,
+                format!(
+                    r#"model_catalog_json = {file:?}
+model = 'old-model'
+model_reasoning_effort = 'medium'
+[model_providers.custom]
+base_url = 'https://old.example/v1'
+experimental_bearer_token = 'sk-old-fixture-0123456789'
+model_catalog_url = 'https://old.example/list'
+[features]
+api_key_model_discovery = false
+multi_agent = true
+"#
+                ),
+            )
+            .unwrap();
+            let manifest: Json =
+                serde_json::from_str(include_str!("../../templates/bootstrap.json")).unwrap();
+            let template = &manifest["templates"][usize::from(native)];
+            let c = connection();
+            let action = s.catalog_action(ModelChannel::Api, native).unwrap();
+            assert_eq!(
+                action,
+                if native {
+                    CatalogAction::Confirm
+                } else {
+                    CatalogAction::Preserve
+                }
+            );
+            let shown = s
+                .preview(
+                    &c.base_url,
+                    &c.model,
+                    false,
+                    Some(ModelChannel::Api),
+                    template,
+                )
+                .unwrap();
+            let shown = shown.parse::<DocumentMut>().unwrap();
+            assert_eq!(shown["model_catalog_json"].as_str(), file.to_str());
+            assert!(shown["model_providers"]["custom"]
+                .get("model_catalog_url")
+                .is_none());
+            let plan = s
+                .prepare(c.clone(), false, template, Some(ModelChannel::Api))
+                .unwrap();
+            if confirmed {
+                s.attach_native_catalog(&plan, &c, true).unwrap();
+            }
+            s.apply(&plan).unwrap();
+            let doc = document(read(&s.selected).unwrap().as_deref()).unwrap();
+            let provider = &doc["model_providers"]["custom"];
+            assert_eq!(provider["base_url"].as_str(), Some(c.base_url.as_str()));
+            assert_eq!(
+                provider["experimental_bearer_token"].as_str(),
+                Some(c.api_key.as_str())
+            );
+            assert_eq!(provider["wire_api"].as_str(), Some("responses"));
+            assert_eq!(
+                provider["http_headers"]["x-openai-actor-authorization"].as_str(),
+                Some(c.base_url.as_str())
+            );
+            assert_eq!(doc["model_provider"].as_str(), Some("custom"));
+            assert_eq!(doc["model"].as_str(), Some(c.model.as_str()));
+            assert_eq!(doc["model_reasoning_effort"].as_str(), Some("medium"));
+            assert_eq!(doc["features"]["multi_agent"].as_bool(), Some(true));
+            assert_eq!(
+                doc["features"]["api_key_model_discovery"].as_bool(),
+                Some(confirmed)
+            );
+            assert_eq!(fs::read(&file).unwrap(), b"original content");
+            assert!(!s.catalog_path().unwrap().exists());
+            if confirmed {
+                assert!(doc.get("model_catalog_json").is_none());
+                assert_eq!(
+                    provider["model_catalog_url"].as_str(),
+                    Some("https://example.com/v1/models")
+                );
+                assert_eq!(
+                    s.catalog_action(ModelChannel::Api, true).unwrap(),
+                    CatalogAction::Native
+                );
+                s.switch_channel("official").unwrap();
+            } else {
+                assert!(!s.native_state_path().unwrap().exists());
+                assert_eq!(s.catalog_action(ModelChannel::Api, native).unwrap(), action);
+            }
+            let doc = document(read(&s.selected).unwrap().as_deref()).unwrap();
+            assert_eq!(doc["model_catalog_json"].as_str(), file.to_str());
+            assert_eq!(
+                doc["features"]["api_key_model_discovery"].as_bool(),
+                Some(false)
+            );
+            assert_eq!(
+                doc["model_providers"]["custom"]["model_catalog_url"].as_str(),
+                Some("https://old.example/list")
+            );
+        }
+    }
+    #[test]
+    fn same_filename_outside_the_config_directory_needs_consent() {
+        let (_dir, s) = store();
+        fs::write(
+            &s.selected,
+            "model_catalog_json = '/other/models_cache_bei.json'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            s.catalog_action(ModelChannel::Api, true).unwrap(),
+            CatalogAction::Confirm
+        );
+        assert_eq!(
+            s.catalog_action(ModelChannel::Official, true).unwrap(),
+            CatalogAction::Preserve
+        );
+    }
+    #[test]
     fn channel_switch_catalog_sync_does_not_create_backups() {
         for native in [false, true] {
             let (_dir, mut s) = store();
@@ -1958,7 +2178,7 @@ mod tests {
             s.switch_channel("api").unwrap();
             let plan = s.prepare_api_switch().unwrap();
             if native {
-                assert!(s.attach_native_catalog(&plan, &c).unwrap());
+                assert!(s.attach_native_catalog(&plan, &c, false).unwrap());
             } else {
                 let catalog = json!({"models":[{"slug":"gpt-6-sol","visibility":"list","supported_in_api":true}]});
                 s.attach_catalog(&plan, &c, &catalog).unwrap();
@@ -1988,7 +2208,7 @@ mod tests {
         s.apply(&plan).unwrap();
         let bytes = fs::read(s.catalog_path().unwrap()).unwrap();
         let plan = s.prepare_api_switch().unwrap();
-        assert!(s.attach_native_catalog(&plan, &c).unwrap());
+        assert!(s.attach_native_catalog(&plan, &c, false).unwrap());
         s.apply(&plan).unwrap();
         let doc = document(read(&s.selected).unwrap().as_deref()).unwrap();
         assert!(doc.get("model_catalog_json").is_none());
@@ -2002,7 +2222,7 @@ mod tests {
         );
         assert_eq!(fs::read(s.catalog_path().unwrap()).unwrap(), bytes);
         let plan = s.prepare_api_switch().unwrap();
-        assert!(!s.attach_native_catalog(&plan, &c).unwrap());
+        assert!(!s.attach_native_catalog(&plan, &c, false).unwrap());
         let backups = fs::read_dir(s.root.join("backups")).unwrap().count();
         s.switch_channel("official").unwrap();
         let doc = document(read(&s.selected).unwrap().as_deref()).unwrap();
@@ -2032,7 +2252,7 @@ mod tests {
             .clone();
         let c = connection();
         let plan = s.prepare(c.clone(), true, &native, None).unwrap();
-        s.attach_native_catalog(&plan, &c).unwrap();
+        s.attach_native_catalog(&plan, &c, false).unwrap();
         s.apply(&plan).unwrap();
         assert!(!s.catalog_path().unwrap().exists());
         let catalog =
@@ -2045,14 +2265,14 @@ mod tests {
         assert!(item(&doc, &["features", "api_key_model_discovery"]).is_none());
         assert!(item(&doc, &["model_providers", "custom", "model_catalog_url"]).is_none());
         let plan = s.prepare_api_switch().unwrap();
-        s.attach_native_catalog(&plan, &c).unwrap();
+        s.attach_native_catalog(&plan, &c, false).unwrap();
         s.apply(&plan).unwrap();
         let mut doc = document(read(&s.selected).unwrap().as_deref()).unwrap();
         doc["model_catalog_json"] = toml_edit::value("/user/override.json");
         fs::write(&s.selected, doc.to_string()).unwrap();
         let before = fs::read(&s.selected).unwrap();
         let plan = s.prepare_api_switch().unwrap();
-        assert!(s.attach_native_catalog(&plan, &c).is_err());
+        assert!(s.attach_native_catalog(&plan, &c, false).is_err());
         assert_eq!(fs::read(&s.selected).unwrap(), before);
         s.switch_channel("official").unwrap();
         let doc = document(read(&s.selected).unwrap().as_deref()).unwrap();
@@ -2068,7 +2288,7 @@ mod tests {
         let plan = s.prepare(c.clone(), false, &template(), None).unwrap();
         s.apply(&plan).unwrap();
         let plan = s.prepare_api_switch().unwrap();
-        s.attach_native_catalog(&plan, &c).unwrap();
+        s.attach_native_catalog(&plan, &c, false).unwrap();
         s.switch_channel("official").unwrap();
         assert!(s.apply(&plan).is_err());
         assert!(!s.native_state_path().unwrap().exists());
@@ -2227,6 +2447,7 @@ mod tests {
                 false,
                 &template(),
                 ModelChannel::Api,
+                false,
             )
             .unwrap();
             let actual: Json =
@@ -2276,6 +2497,7 @@ mod tests {
             true,
             &template(),
             ModelChannel::Api,
+            false,
         )
         .unwrap();
         let text = String::from_utf8(result.clone()).unwrap();
@@ -2349,6 +2571,7 @@ mod tests {
                 true,
                 channel,
                 &template(),
+                true,
             )
             .unwrap();
             let doc = shown.parse::<DocumentMut>().unwrap();
@@ -2372,7 +2595,8 @@ mod tests {
             "gpt-6-astra",
             true,
             "invalid",
-            &template()
+            &template(),
+            true,
         )
         .is_err());
     }
@@ -2385,13 +2609,22 @@ mod tests {
             false,
             "api",
             &template(),
+            true,
         )
         .unwrap();
         assert!(shown.contains("http_headers = {"));
         assert!(!shown.contains("[model_providers.custom.http_headers]"));
         assert!(!shown.contains("[model_providers]\n"));
         let saved = String::from_utf8(
-            patch(None, &connection(), false, &template(), ModelChannel::Api).unwrap(),
+            patch(
+                None,
+                &connection(),
+                false,
+                &template(),
+                ModelChannel::Api,
+                false,
+            )
+            .unwrap(),
         )
         .unwrap();
         assert!(saved.contains("http_headers = {"));
@@ -2443,7 +2676,8 @@ mod tests {
             "gpt-6-astra",
             false,
             "api",
-            &template()
+            &template(),
+            true,
         )
         .unwrap()
         .contains("sk-"));
@@ -2621,6 +2855,7 @@ mod tests {
             false,
             &t,
             ModelChannel::Api,
+            false,
         )
         .is_err());
     }

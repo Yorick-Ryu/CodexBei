@@ -15,7 +15,7 @@ mod templates;
 mod versions;
 #[cfg(windows)]
 mod windows_installer;
-use config::{Connection, ModelChannel, Result, SetupTarget, Store, Tool};
+use config::{CatalogAction, Connection, ModelChannel, Result, SetupTarget, Store, Tool};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -344,8 +344,7 @@ async fn claude_desktop_installation(state: State<'_, AppState>) -> Result<Value
 #[tauri::command]
 async fn repair_claude_desktop_runtime(state: State<'_, AppState>) -> Result<Value> {
     let isolated = state.desktop_root.join("test-data");
-    claude_desktop_installation::repair_runtime(state.test_mode.then_some(isolated.as_path()))
-        .await
+    claude_desktop_installation::repair_runtime(state.test_mode.then_some(isolated.as_path())).await
 }
 
 #[tauri::command]
@@ -557,7 +556,26 @@ fn prune_result(store: &Store, mut result: Value) -> Value {
     }
     result
 }
+async fn confirm_native_catalog_migration(window: &tauri::WebviewWindow) -> Result<bool> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window.dialog()
+        .message(
+            "检测到自定义模型目录。当前 Codex 支持从 API 获取模型列表，是否切换到远程目录？\n\n原目录文件会保留。无论选择哪项，都会保存 API 地址、密钥和模型配置。",
+        )
+        .parent(window)
+        .title("使用远程模型目录？")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "使用远程目录".into(),
+            "保留当前目录".into(),
+        ))
+        .show(move |confirmed| {
+            let _ = send.send(confirmed);
+        });
+    receive.await.map_err(|_| "确认操作未完成。".into())
+}
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn configure(
     tool: Option<Tool>,
     mapping: Option<claude::Mapping>,
@@ -565,6 +583,7 @@ async fn configure(
     keep_official_login: bool,
     model_channel: Option<ModelChannel>,
     speed: Option<config::Speed>,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Value> {
     if tool == Some(Tool::Claude) {
@@ -572,34 +591,75 @@ async fn configure(
         return lock(&state.claude)?.configure(connection, &mapping.unwrap_or_default());
     }
     let revision = lock(&state.incoming)?.revision;
-    let mut service = state.service.lock().await;
-    service.refresh(None, true, false).await?;
-    let (revision_before, mut resolved, channel) = {
-        let store = lock(&state.store)?;
+    let result = configure_codex(
+        &window,
+        &state,
+        revision,
+        connection,
+        keep_official_login,
+        model_channel,
+        speed,
+    )
+    .await?;
+    if result.is_null() {
+        return Err("收到新的配置链接，请等待新配置完成。".into());
+    }
+    Ok(result)
+}
+
+async fn configure_codex(
+    window: &tauri::WebviewWindow,
+    state: &AppState,
+    revision: u64,
+    connection: Connection,
+    keep_official_login: bool,
+    model_channel: Option<ModelChannel>,
+    speed: Option<config::Speed>,
+) -> Result<Value> {
+    let (client, targets, template) = {
+        let mut service = state.service.lock().await;
+        service.refresh(None, true, false).await?;
         (
-            store.revision()?,
-            store.credentials(&connection.api_key, &connection.base_url)?,
-            store.configuration_channel(model_channel)?,
+            service.client().clone(),
+            service.targets()?,
+            service.current()?,
         )
     };
-    resolved.model = connection.model.clone();
-    let version = versions::client_version(&service.targets()?)
+    let version = versions::client_version(&targets)
         .ok_or_else(|| "未识别到内核版本，请先选择 Codex 版本。".to_string())?;
-    let template = service.current()?;
-    let native_catalog = templates::native_catalog(&template);
-    let catalog = if channel == ModelChannel::Official || native_catalog {
-        None
-    } else {
-        network::optional_catalog(service.client(), resolved.clone(), &version).await
+    let (revision_before, mut resolved, channel, action) = {
+        let store = lock(&state.store)?;
+        let revision_before = store.revision()?;
+        let channel = store.configuration_channel(model_channel)?;
+        (
+            revision_before,
+            store.credentials(&connection.api_key, &connection.base_url)?,
+            channel,
+            store.catalog_action(channel, templates::native_catalog(&template))?,
+        )
     };
+    resolved.model = connection.model;
+    let confirmed =
+        action == CatalogAction::Confirm && confirm_native_catalog_migration(window).await?;
+    let catalog = if action == CatalogAction::Local {
+        network::optional_catalog(&client, resolved.clone(), &version).await
+    } else {
+        None
+    };
+    let service = state.service.lock().await;
+    if versions::request(&service.targets()?) != versions::request(&targets)
+        || service.current()? != template
+    {
+        return Err("所选 Codex 版本或模板已变化，请重新配置。".into());
+    }
     let incoming = lock(&state.incoming)?;
     if incoming.revision != revision {
-        return Err("收到新的配置链接，请等待新配置完成。".into());
+        return Ok(Value::Null);
     }
     let mut store = lock(&state.store)?;
     store.check_revision(&revision_before)?;
     let plan = store.prepare_with_speed(
-        connection,
+        resolved.clone(),
         keep_official_login,
         &template,
         Some(channel),
@@ -607,8 +667,8 @@ async fn configure(
     )?;
     if let Some(catalog) = catalog {
         store.attach_catalog(&plan, &resolved, &catalog)?;
-    } else if channel == ModelChannel::Api && native_catalog {
-        store.attach_native_catalog(&plan, &resolved)?;
+    } else if action == CatalogAction::Native || confirmed {
+        store.attach_native_catalog(&plan, &resolved, confirmed)?;
     }
     let result = store.apply(&plan)?;
     Ok(prune_result(&store, result))
@@ -692,6 +752,7 @@ async fn switch_channel(
 async fn incoming(
     tool: Option<Tool>,
     keep_official_login: bool,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Value> {
     let (connection, revision) = {
@@ -715,38 +776,17 @@ async fn incoming(
         }
         return lock(&state.claude)?.configure(connection, &claude::Mapping::default());
     }
-    let mut service = state.service.lock().await;
-    service.refresh(None, true, false).await?;
-    let revision_before = lock(&state.store)?.revision()?;
-    let version = versions::client_version(&service.targets()?)
-        .ok_or_else(|| "未识别到内核版本，请先选择 Codex 版本。".to_string())?;
-    let template = service.current()?;
-    let native_catalog = templates::native_catalog(&template);
-    let catalog = if native_catalog {
-        None
-    } else {
-        network::optional_catalog(service.client(), connection.clone(), &version).await
-    };
-    let current = lock(&state.incoming)?;
-    if current.revision != revision {
-        return Ok(Value::Null);
-    }
-    let mut store = lock(&state.store)?;
-    store.check_revision(&revision_before)?;
     // A website configuration link explicitly requests activation of its API connection.
-    let plan = store.prepare(
-        connection.clone(),
+    configure_codex(
+        &window,
+        &state,
+        revision,
+        connection,
         keep_official_login,
-        &template,
         Some(ModelChannel::Api),
-    )?;
-    if let Some(catalog) = catalog {
-        store.attach_catalog(&plan, &connection, &catalog)?;
-    } else if native_catalog {
-        store.attach_native_catalog(&plan, &connection)?;
-    }
-    let result = store.apply(&plan)?;
-    Ok(prune_result(&store, result))
+        None,
+    )
+    .await
 }
 #[tauri::command]
 fn incoming_tool(state: State<AppState>) -> Result<Option<SetupTarget>> {
@@ -801,11 +841,21 @@ async fn sync_catalog(
             versions::request(&service.targets()?),
         )
     };
+    {
+        let store = lock(&state.store)?;
+        store.check_revision(&revision)?;
+        if matches!(
+            store.catalog_action(ModelChannel::Api, native)?,
+            CatalogAction::Preserve | CatalogAction::Confirm
+        ) {
+            return Ok(json!({"changed":false,"native":false}));
+        }
+    }
     if native {
         let mut store = lock(&state.store)?;
         store.check_revision(&revision)?;
         let plan = store.prepare_api_switch()?;
-        if !store.attach_native_catalog(&plan, &connection)? {
+        if !store.attach_native_catalog(&plan, &connection, false)? {
             return Ok(json!({"changed":false,"native":true}));
         }
         let mut result = store.apply_with_backup(&plan, create_backup)?;
