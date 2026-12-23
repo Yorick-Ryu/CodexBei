@@ -78,16 +78,27 @@ async function fixture(options = {}) {
         if (cmd === 'inspect' || cmd === 'choose') return {...window.fixtureClaude};
         if (cmd === 'check') return {installations: [], selection: {mode: 'auto'}, template: {id: 'claude-builtin', version:'1.0.0',digest:'claude-v1'},latestTemplate:null,templateUpdateAvailable:false,offline:false,needsSelection:false,modelClientVersion:'claude'};
         if (cmd === 'preview') return JSON.stringify({env:{ANTHROPIC_BASE_URL:args.baseUrl,ANTHROPIC_MODEL:args.model,ANTHROPIC_AUTH_TOKEN:'（已隐藏）',ANTHROPIC_DEFAULT_OPUS_MODEL:args.mapping?.opus || args.model}},null,2);
-        if (cmd === 'models') { if (window.fixtureClaudeModelsError) throw window.fixtureClaudeModelsError; return window.fixtureClaudeModels || ['claude-sonnet-test', 'claude-opus-test']; }
+        if (cmd === 'models' || cmd === 'claude_desktop_models') { if (window.fixtureClaudeModelsError) throw window.fixtureClaudeModelsError; return window.fixtureClaudeModels || ['claude-sonnet-test', 'claude-opus-test']; }
         if (cmd === 'incoming_claude_desktop') {
           if (window.fixtureIncomingTool !== 'claude-desktop') return null;
           window.fixtureIncomingTool = null;
-          window.fixtureDesktop = {profilePath:'/isolated/Claude-3p/configLibrary/profile.json',configured:true,baseUrl:'https://desktop.example',model:'claude-sonnet-4-6',models:['claude-sonnet-4-6','claude-opus-4-6'],modelDiscovery:true,context1m:true,allowAllWebsites:false};
+          window.fixtureDesktop = {profilePath:'/isolated/Claude-3p/configLibrary/profile.json',configured:true,hasKey:true,canRefresh:true,baseUrl:'https://desktop.example',models:[],modelDiscovery:true,context1m:true,allowAllWebsites:false};
           window.fixtureDesktopIncomingApplied = true;
           return window.fixtureDesktop;
         }
         if (cmd === 'claude_desktop_status') return window.fixtureDesktop || {profilePath:'/isolated/Claude-3p/configLibrary/profile.json',configured:false,models:[]};
-        if (cmd === 'configure_claude_desktop') { if(window.fixtureDesktopError) throw window.fixtureDesktopError; window.fixtureDesktop = {profilePath:'/isolated/Claude-3p/configLibrary/profile.json',configured:true,hasKey:true,apiKey:args.connection.apiKey || window.fixtureDesktop?.apiKey,models:args.options.models,baseUrl:args.connection.baseUrl,model:args.connection.model}; window.fixtureDesktopConfigured = args; return window.fixtureDesktop; }
+        if (cmd === 'configure_claude_desktop') {
+          if (window.fixtureDesktopError) throw window.fixtureDesktopError;
+          const {connection, options} = args;
+          window.fixtureDesktop = {
+            profilePath:'/isolated/Claude-3p/configLibrary/profile.json', configured:true, hasKey:true,
+            canRefresh: !!connection.apiKey || !!window.fixtureDesktop?.canRefresh,
+            baseUrl:connection.baseUrl, modelDiscovery:options.modelDiscovery,
+            models:options.modelDiscovery ? [] : options.models, model:options.modelDiscovery ? null : connection.model,
+          };
+          window.fixtureDesktopConfigured = args;
+          return window.fixtureDesktop;
+        }
         if (cmd === 'configure') { Object.assign(window.fixtureClaude, args.connection, {mapping:args.mapping}); window.fixtureClaudeBackups.push({id:'claude-backup',file:window.fixtureClaude.file,created:'2026-09-24T06:00:00.000Z',kind:'configure',existed:false}); return {}; }
         if (cmd === 'incoming') { if (window.fixtureIncomingTool !== 'claude') return null; window.fixtureIncomingTool = null; return {}; }
         if (cmd === 'backups') return [...window.fixtureClaudeBackups];
@@ -900,12 +911,12 @@ test('React: API address picker offers direct and CF gateways alongside both alt
   try {
     await page.evaluate(() => {
       window.fixtureClaude.baseUrl = 'https://api.beiapi.top';
-      window.fixtureDesktop = { configured: true, hasKey: true, apiKey: 'sk-desktop-fixture-not-real', baseUrl: 'https://api.beiapi.top' };
+      window.fixtureDesktop = { configured: true, hasKey: true, canRefresh: true, baseUrl: 'https://api.beiapi.top' };
     });
     for (const [tool, settings, field, suffix, keyField, savedKey] of [
       ['ChatGPT', '#toggle-settings', '#base-url', '/v1', '#key', 'sk-saved-fixture-not-real-key'],
       ['Claude Code', '#toggle-settings', '#base-url', '', '#key', 'sk-claude-fixture-not-real'],
-      ['Claude 桌面版', '[aria-controls="desktop-settings"]', '#desktop-base-url', '', '#desktop-key', 'sk-desktop-fixture-not-real'],
+      ['Claude 桌面版', '[aria-controls="desktop-settings"]', '#desktop-base-url', '', '#desktop-key', ''],
     ]) {
       await page.getByRole('tab', { name: tool, exact: true }).click();
       await page.locator(settings).click();
@@ -2761,7 +2772,8 @@ test('React: Claude Desktop configures from a key with optional advanced control
     await page.waitForFunction(() => document.querySelector('#desktop-key')?.value === 'sk-desktop-fixture-not-real');
     await page.getByRole('button',{name:'一键配置',exact:true}).click();
     await page.getByRole('status').filter({hasText:'桌面配置已保存'}).waitFor();
-    assert.equal(await key.inputValue(), 'sk-desktop-fixture-not-real');
+    assert.equal(await key.inputValue(), '');
+    assert.match(await key.getAttribute('placeholder'), /^•+$/);
     assert.equal(await key.getAttribute('type'), 'password');
     const configured = await page.evaluate(() => window.fixtureDesktopConfigured);
     assert.equal(configured.connection.model, 'claude-sonnet-5-5');
@@ -2816,14 +2828,14 @@ test('React: website desktop link selects desktop and waits for installation', a
 });
 
 
-test('React: Claude Desktop keeps both saved and typed keys when changing the endpoint', async () => {
+test('React: Claude Desktop keeps typed keys but never reuses saved keys across endpoints', async () => {
   const f = await fixture(); const { page } = f;
   try {
     await page.evaluate(() => {
       window.fixtureDesktop = { configured: true, hasKey: true, baseUrl: 'https://api.beiapi.cn', model: 'claude-sonnet-5-5', models: ['claude-sonnet-5-5'] };
     });
     await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
-    await page.locator('#desktop-key[placeholder="密钥已由 Claude 加密，留空继续使用"]').waitFor();
+    await page.locator('#desktop-key[placeholder^="•"]').waitFor();
     assert.equal(await page.getByRole('button', { name: '显示密钥', exact: true }).isDisabled(), true);
     await page.getByRole('button', { name: '一键配置', exact: true }).click();
     await page.waitForFunction(() => window.fixtureDesktopConfigured?.connection.apiKey === '');
@@ -2831,30 +2843,104 @@ test('React: Claude Desktop keeps both saved and typed keys when changing the en
     const address = page.locator('#desktop-base-url');
     const key = page.locator('#desktop-key');
     const apply = page.getByRole('button', { name: '一键配置', exact: true });
+    assert.equal(await page.locator('#desktop-key-help').textContent(), '');
+    assert.equal(await page.locator('#models-help').textContent(), '');
+    assert.equal(await page.getByRole('button', { name: '刷新', exact: true }).isDisabled(), true);
     await address.fill('https://different.example');
-    assert.equal(await key.getAttribute('placeholder'), '密钥已由 Claude 加密，留空继续使用');
     assert.equal(await key.inputValue(), '');
-    await apply.click();
-    await page.waitForFunction(() => window.fixtureDesktopConfigured?.connection.baseUrl === 'https://different.example');
-    assert.deepEqual(await page.evaluate(() => window.fixtureDesktopConfigured.connection), {
-      baseUrl: 'https://different.example', apiKey: '', model: 'claude-sonnet-5-5',
-    });
+    assert.equal(await apply.isDisabled(), true);
+    assert.equal(await page.locator('#desktop-key-help').textContent(), '');
+    assert.equal(await page.locator('#models-help').textContent(), '');
+    await page.evaluate(() => { window.fixtureClaudeModels = ['claude-sonnet-5-6']; });
     await key.fill('sk-desktop-fixture-not-real');
+    assert.equal(await page.locator('#desktop-key-help').textContent(), '');
     await address.fill('https://new-gateway.example');
+    assert.equal(await page.locator('#models-help').textContent(), '');
     assert.equal(await key.inputValue(), 'sk-desktop-fixture-not-real');
     await page.getByRole('tab', { name: 'Claude Code', exact: true }).click();
     await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
     assert.equal(await key.inputValue(), 'sk-desktop-fixture-not-real');
     await page.waitForTimeout(450);
     assert.equal(await page.evaluate(() => window.fixtureClaudeCalls.some(
-      ({ cmd, args }) => cmd === 'models' && args.baseUrl === 'https://new-gateway.example',
+      ({ cmd, args }) => cmd === 'claude_desktop_models' && args.baseUrl === 'https://new-gateway.example',
     )), false);
     await apply.click();
     await page.waitForFunction(() => window.fixtureDesktopConfigured?.connection.baseUrl === 'https://new-gateway.example');
     assert.equal(await page.evaluate(() => window.fixtureDesktopConfigured.connection.apiKey), 'sk-desktop-fixture-not-real');
+    assert.equal(await key.inputValue(), '');
     await apply.click();
     await page.waitForFunction(() => window.fixtureDesktopConfigured.connection.apiKey === '');
-    assert.equal(await key.inputValue(), 'sk-desktop-fixture-not-real');
+    assert.equal(await key.inputValue(), '');
+    assert.match(await key.getAttribute('placeholder'), /^•+$/);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: Claude Desktop refreshes with the OS key after reopening and shows new models without revealing the key', async () => {
+  const f = await fixture(); const { page } = f;
+  try {
+    await page.evaluate(() => {
+      window.fixtureDesktop = { configured: true, hasKey: true, canRefresh: true, baseUrl: 'https://api.beiapi.top',
+        modelDiscovery: true, models: [] };
+      window.fixtureClaudeModels = ['claude-sonnet-5-5'];
+    });
+    await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
+    await page.getByRole('button', { name: '更多设置', exact: true }).click();
+    const key = page.locator('#desktop-key');
+    await page.waitForFunction(() => document.querySelector('#model')?.value === 'claude-sonnet-5-5');
+    assert.equal(await page.locator('#models-help').textContent(), '');
+    assert.equal(await page.locator('#desktop-key-help').textContent(), '');
+    assert.equal(await key.inputValue(), '');
+    assert.equal(await page.getByRole('button', { name: '显示密钥', exact: true }).isDisabled(), true);
+    await page.evaluate(() => { window.fixtureClaudeModels = ['claude-opus-5-6','claude-sonnet-5-6','claude-sonnet-5-5','gpt-6-astra']; });
+    const refresh = page.getByRole('button', { name: '刷新', exact: true });
+    await refresh.click();
+    await page.waitForFunction(() => window.fixtureClaudeCalls.filter(c => c.cmd === 'claude_desktop_models').length === 2);
+    await page.getByRole('button', {name:'选择模型',exact:true}).click();
+    await page.getByRole('option', {name:'claude-opus-5-6',exact:true}).waitFor();
+    assert.deepEqual(await page.getByRole('listbox').getByRole('option').allTextContents(),
+      ['claude-opus-5-6','claude-sonnet-5-6','claude-sonnet-5-5']);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => window.fixtureClaudeCalls.filter(c => c.cmd === 'claude_desktop_models')
+      .every(c => c.args.apiKey === '' && c.args.baseUrl === 'https://api.beiapi.top')), true);
+    await page.getByLabel('启用模型发现').uncheck();
+    assert.equal(await page.locator('#models-help').textContent(), '');
+    await page.getByRole('button', { name: '一键配置', exact: true }).click();
+    await page.waitForFunction(() => window.fixtureDesktopConfigured?.options.modelDiscovery === false);
+    assert.equal(await page.evaluate(() => window.fixtureDesktop.models.includes('claude-sonnet-5-6')), true);
+    await page.getByLabel('启用模型发现').check();
+    await page.getByRole('button', { name: '一键配置', exact: true }).click();
+    await page.waitForFunction(() => window.fixtureDesktopConfigured?.options.modelDiscovery === true);
+    assert.deepEqual(await page.evaluate(() => window.fixtureDesktop.models), []);
+    await page.locator('#desktop-base-url').fill('https://other.example');
+    assert.equal(await refresh.isDisabled(), true);
+    assert.equal(await page.locator('#apply').isDisabled(), true);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: Claude Desktop retries a locked credential store and keeps automatic discovery separate from manual editing', async () => {
+  const f = await fixture(); const { page } = f;
+  try {
+    await page.evaluate(() => {
+      window.fixtureDesktop = { configured: true, hasKey: true, canRefresh: false, keyStoreError: '请解锁系统凭据存储。',
+        baseUrl: 'https://api.beiapi.top', models: [], modelDiscovery: true };
+      window.fixtureClaudeModels = ['claude-opus-5-6'];
+    });
+    await page.getByRole('tab', { name: 'Claude 桌面版', exact: true }).click();
+    await page.getByRole('button', { name: '更多设置', exact: true }).click();
+    assert.match(await page.locator('#desktop-key-help').textContent(), /解锁/);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('claude_desktop_models')), false);
+    await page.evaluate(() => { Object.assign(window.fixtureDesktop, { canRefresh: true, keyStoreError: null }); });
+    await page.getByRole('button', { name: '刷新', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('#model')?.value === 'claude-opus-5-6');
+    assert.equal(await page.locator('#model').isEditable(), false);
+    assert.equal(await page.locator('#desktop-key').inputValue(), '');
+    await page.getByLabel('启用模型发现').uncheck();
+    await page.locator('#model').fill('claude-sonnet-5-6');
+    await page.locator('#apply').click();
+    await page.waitForFunction(() => window.fixtureDesktopConfigured?.connection.model === 'claude-sonnet-5-6');
+    assert.equal(await page.evaluate(() => window.fixtureDesktopConfigured.options.modelDiscovery), false);
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });

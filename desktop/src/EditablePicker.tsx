@@ -6,6 +6,7 @@ export type EditablePickerProps = {
   value: string;
   options: string[];
   disabled: boolean;
+  readOnly?: boolean;
   required?: boolean;
   onChange: (value: string) => void;
 };
@@ -17,7 +18,7 @@ function PickerOpenEffect({ run }: { run: () => void | (() => void) }) {
 
 export function EditablePicker({
   id, label, toggleLabel, helpId, type = "text", clearId, filterOptions = false, preserveOptionOrder = false,
-  value, options, disabled, required = true, onChange, onOpen, optionDetail,
+  value, options, disabled, readOnly, required = true, onChange, onOpen, optionDetail,
 }: EditablePickerProps & {
   id: string;
   label: string;
@@ -45,7 +46,7 @@ export function EditablePicker({
         if (filterOptions) setQuery(next.trim().toLowerCase());
         onChange(next);
       }}
-      placeholder={`输入或选择${label}`} required={required} autoComplete="off" spellCheck={false} />
+      placeholder={readOnly ? `选择${label}` : `输入或选择${label}`} readOnly={readOnly} required={required} autoComplete="off" spellCheck={false} />
     {clearId && <button id={clearId} type="button" className="key-action picker-clear"
       aria-label={clearLabel} title={clearLabel} aria-controls={id} disabled={disabled || !value}
       onClick={() => { setQuery(""); onChange(""); input.current?.focus({ preventScroll: true }); }}>

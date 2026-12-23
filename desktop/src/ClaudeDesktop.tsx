@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { incomingTool, toolApi, type Connection } from "./api";
+import { incomingTool, toolApi, type ClaudeDesktopStatus, type Connection } from "./api";
 import { ToolTabs, type AppTool } from "./ToolTabs";
 import { ModelPicker } from "./ModelPicker";
 import { ApiAddressPicker, defaultClaudeAddress } from "./ApiAddressPicker";
@@ -15,7 +15,7 @@ import brand from "../assets/brand/codexbei.svg";
 const api = toolApi("claude");
 const modelFamilies = ["mythos", "fable", "opus", "sonnet", "haiku"];
 const nativeModels = (models: string[]) => {
-  // Match the order written by claude_desktop::profile, keeping the original API identifiers.
+  // Match the order in claude_desktop::fixed_models, keeping the original API identifiers.
   return [...new Set(models)].flatMap(name => {
     const match = name.replace(/\[1m\]$/i, "").match(/^(?:anthropic\/)?claude-([^-]+)-(\d.*)$/);
     if (!match) return [];
@@ -32,7 +32,15 @@ const nativeModels = (models: string[]) => {
   }).map(model => model.name);
 };
 const preferredModel = (models: string[]) => models.find(name => /claude-sonnet-/.test(name)) || models[0] || "";
-export type DesktopDraft = { connection: Connection; models: string[]; modelDiscovery: boolean; context1m: boolean; allowAllWebsites: boolean; expanded: boolean; hasSavedKey: boolean; savedKey: string; addressEdited: boolean };
+function savedAccess(status: ClaudeDesktopStatus) {
+  if (!status.hasKey || !status.baseUrl) return null;
+  return { baseUrl: status.baseUrl, canRefresh: !!status.canRefresh, error: status.keyStoreError };
+}
+function gatewayUrl(address: string) {
+  try { return new URL(address.trim()).href.replace(/\/+$/, "").replace(/\/v1$/, ""); }
+  catch { return ""; }
+}
+export type DesktopDraft = { connection: Connection; models: string[]; modelDiscovery: boolean; context1m: boolean; allowAllWebsites: boolean; expanded: boolean; access: ReturnType<typeof savedAccess>; addressEdited: boolean };
 export type DesktopInstallation = Awaited<ReturnType<typeof api.claudeDesktopInstallation>>;
 
 export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
@@ -41,11 +49,15 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
 }) {
   const initial = useRef(draftRef.current);
   const [connection, setConnection] = useState<Connection>(initial.current?.connection || { baseUrl: defaultClaudeAddress, apiKey: "", model: "" });
-  const [hasSavedKey, setHasSavedKey] = useState(initial.current?.hasSavedKey ?? false);
-  const [savedKey, setSavedKey] = useState(initial.current?.savedKey ?? "");
+  const [access, setAccess] = useState(initial.current?.access ?? null);
+  const sameGateway = !!access && gatewayUrl(connection.baseUrl) === gatewayUrl(access.baseUrl);
+  const hasInput = !!connection.apiKey.trim();
+  const canRefresh = hasInput || (sameGateway && !!access?.canRefresh);
+  const retryUnlock = !hasInput && sameGateway && !!access?.error;
   const [addressEdited, setAddressEdited] = useState(initial.current?.addressEdited ?? false);
   const [models, setModels] = useState(initial.current?.models || []);
   const [modelDiscovery, setModelDiscovery] = useState(initial.current?.modelDiscovery ?? true);
+  const previewModel = models.includes(connection.model) ? connection.model : preferredModel(models);
   const [context1m, setContext1m] = useState(initial.current?.context1m ?? true);
   const [allowAllWebsites, setAllowAllWebsites] = useState(initial.current?.allowAllWebsites ?? false);
   const [busy, setBusy] = useState(false);
@@ -95,17 +107,16 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
     return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", onFocus); };
   }, [installationRefresh, installationRef]);
   useEffect(() => {
-    if (!initializing) draftRef.current = { connection, models, modelDiscovery, context1m, allowAllWebsites, expanded, hasSavedKey, savedKey, addressEdited };
-  }, [initializing, connection, models, modelDiscovery, context1m, allowAllWebsites, expanded, hasSavedKey, savedKey, addressEdited, draftRef]);
+    if (!initializing) draftRef.current = { connection, models, modelDiscovery, context1m, allowAllWebsites, expanded, access, addressEdited };
+  }, [initializing, connection, models, modelDiscovery, context1m, allowAllWebsites, expanded, access, addressEdited, draftRef]);
   useEffect(() => {
     if (initial.current) return;
     let active = true;
     api.claudeDesktopStatus().then(value => {
       if (!active) return;
-      setHasSavedKey(value.hasKey ?? false);
-      setSavedKey(value.apiKey ?? "");
+      setAccess(savedAccess(value));
       setModels(nativeModels(value.models || []));
-      setConnection(current => ({ ...current, apiKey: value.apiKey ?? "", baseUrl: value.baseUrl || current.baseUrl, model: value.model || current.model }));
+      setConnection(current => ({ ...current, apiKey: "", baseUrl: value.baseUrl || current.baseUrl, model: value.model || current.model }));
       setModelDiscovery(value.modelDiscovery ?? true); setContext1m(value.context1m ?? true);
       setAllowAllWebsites(value.allowAllWebsites ?? false);
     }).catch(error => { if (active) setError(typeof error === "string" ? error : "无法读取桌面版状态。"); })
@@ -131,11 +142,10 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
     void run(async () => {
       const value = await api.incomingClaudeDesktop();
       if (!value) return;
-      setHasSavedKey(value.hasKey ?? false);
-      setSavedKey(value.apiKey ?? "");
-      setAddressEdited(false);
+      setAccess(savedAccess(value));
+      setAddressEdited(false); setVisibleKey(false); setModelStatus("");
       setModels(nativeModels(value.models || []));
-      setConnection(current => ({ ...current, apiKey: value.apiKey ?? "", baseUrl: value.baseUrl || current.baseUrl, model: value.model || "" }));
+      setConnection(current => ({ ...current, apiKey: "", baseUrl: value.baseUrl || current.baseUrl, model: value.model || "" }));
       setModelDiscovery(value.modelDiscovery ?? true);
       setContext1m(value.context1m ?? true);
       setAllowAllWebsites(value.allowAllWebsites ?? false);
@@ -190,25 +200,25 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
     void repairRuntime();
   }, [localBuild, busy, initializing, repairing, error, message, repairRuntime]);
   useEffect(() => {
-    if (!expanded || initializing || !installation?.installed || addressEdited || !connection.apiKey.trim()) {
+    if (!expanded || initializing || !installation?.installed || addressEdited || !canRefresh) {
       setModelsLoading(false);
       return;
     }
     let active = true;
     setModelsLoading(true); setModelStatus("");
     const timer = setTimeout(() => {
-      api.models(connection.apiKey, connection.baseUrl).then(result => {
+      api.claudeDesktopModels(connection.apiKey, connection.baseUrl).then(result => {
         if (!active) return;
         const available = nativeModels(result);
         setModels(available);
         setConnection(current => ({ ...current, model: current.model || preferredModel(available) }));
-        setModelStatus(available.length ? "" : "未发现原生 Claude 模型，可手动填写。");
+        setModelStatus(available.length ? "" : "未发现原生 Claude 模型。");
       }).catch(error => {
-        if (active) setModelStatus(typeof error === "string" ? error : "模型获取失败，可手动填写。");
+        if (active) setModelStatus(typeof error === "string" ? error : "模型获取失败，请稍后刷新。");
       }).finally(() => { if (active) setModelsLoading(false); });
     }, 350);
     return () => { active = false; clearTimeout(timer); };
-  }, [expanded, initializing, installation?.installed, connection.apiKey, connection.baseUrl, addressEdited, modelRefresh]);
+  }, [expanded, initializing, installation?.installed, connection.apiKey, connection.baseUrl, addressEdited, canRefresh, modelRefresh]);
   return <>
     <header className="app-header"><div className="brand-row" data-tauri-drag-region>
       <div className="brand"><img className="logo" src={brand} alt="" />CodexBei</div>
@@ -245,22 +255,20 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
           if (!canConfigure) return;
           void run(async () => {
             let available = models;
-            if (!available.length && connection.apiKey.trim()) {
-              available = nativeModels(await api.models(connection.apiKey, connection.baseUrl));
+            if (!available.length && canRefresh && (modelDiscovery ? hasInput : !connection.model)) {
+              available = nativeModels(await api.claudeDesktopModels(connection.apiKey, connection.baseUrl));
               setModels(available);
             }
-            const selected = { ...connection, model: connection.model || preferredModel(available) };
-            if (!selected.model) {
+            const model = modelDiscovery && !available.includes(connection.model) ? "" : connection.model;
+            const selected = { ...connection, model: model || preferredModel(available) };
+            if (!selected.model && (!modelDiscovery || hasInput)) {
               setExpanded(true);
-              throw "未发现原生 Claude 模型，请在更多设置中填写模型名称。";
+              throw "未发现原生 Claude 模型。";
             }
-            setConnection(selected);
-            const apiKey = selected.apiKey === savedKey ? "" : selected.apiKey;
-            const value = await api.configureClaudeDesktop({ ...selected, apiKey }, { modelDiscovery, context1m, allowAllWebsites, models: available });
-            setHasSavedKey(value.hasKey ?? false);
-            setSavedKey(value.apiKey ?? "");
-            setAddressEdited(false);
-            setConnection(current => ({ ...current, apiKey: value.apiKey ?? "" }));
+            const value = await api.configureClaudeDesktop(selected, { modelDiscovery, context1m, allowAllWebsites, models: available });
+            setAccess(savedAccess(value));
+            setAddressEdited(false); setVisibleKey(false); setModelStatus("");
+            setConnection({ ...selected, apiKey: "", baseUrl: value.baseUrl || selected.baseUrl });
             setMessage("桌面配置已保存，重新打开 Claude 后生效。");
           });
         }}>
@@ -273,17 +281,18 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
             <div className="credential-field">
               <div className="label-row"><label htmlFor="desktop-key">API 密钥</label></div>
               <div className="key-control">
-                <input id="desktop-key" type={visibleKey ? "text" : "password"} required={!hasSavedKey} placeholder={hasSavedKey ? savedKey ? "留空继续使用当前密钥" : "密钥已由 Claude 加密，留空继续使用" : ""} autoComplete="off" spellCheck={false}
+                <input id="desktop-key" type={visibleKey ? "text" : "password"} required={!sameGateway} aria-describedby="desktop-key-help"
+                  placeholder={sameGateway ? "••••••••••••••••" : ""} autoComplete="off" spellCheck={false}
                   value={connection.apiKey} disabled={disabled}
-                  onChange={event => { setModels([]); setConnection(current => ({ ...current, apiKey: event.target.value })); }} />
+                  onChange={event => { setModels([]); setModelStatus(""); setConnection(current => ({ ...current, apiKey: event.target.value })); }} />
                 <div className="key-actions">
                   <button type="button" className="key-action" disabled={disabled || !connection.apiKey} aria-label={visibleKey ? "隐藏密钥" : "显示密钥"}
                     aria-pressed={visibleKey} onClick={() => setVisibleKey(value => !value)}>{visibleKey ? <EyeOffIcon /> : <EyeIcon />}</button>
                   <button type="button" className="key-action" disabled={disabled || !connection.apiKey} aria-label="清空输入的密钥"
-                    onClick={() => { setConnection(current => ({ ...current, apiKey: "" })); setModels([]); }}><CloseIcon /></button>
+                    onClick={() => { setConnection(current => ({ ...current, apiKey: "" })); setModels([]); setModelStatus(""); setVisibleKey(false); }}><CloseIcon /></button>
                 </div>
               </div>
-              <p className="field-feedback" aria-live="polite" />
+              <p id="desktop-key-help" className="field-feedback" aria-live="polite">{retryUnlock ? access?.error : ""}</p>
             </div>
             <div id="desktop-settings" className="settings-collapse" data-expanded={expanded} aria-hidden={!expanded}
               ref={element => { if (element) element.inert = !expanded; }}>
@@ -294,16 +303,27 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
                   onChange={baseUrl => {
                     setAddressEdited(true);
                     setModelStatus("");
-                    if (connection.apiKey.trim()) setModels([]);
-                    setConnection(current => ({ ...current, baseUrl }));
+                    setModels([]);
+                    setConnection(current => ({ ...current, baseUrl, model: "" }));
                   }} />
                 <p className="field-feedback" aria-hidden="true" />
                 <div className="label-row model-label"><label htmlFor="model">模型</label>
-                  <button type="button" className="text-button" disabled={disabled || modelsLoading || !connection.apiKey.trim()}
-                    onClick={() => { setAddressEdited(false); setModelRefresh(value => value + 1); }}>{modelsLoading ? "获取中…" : "刷新"}</button>
+                  <button type="button" className="text-button" disabled={disabled || modelsLoading || (!canRefresh && !retryUnlock)}
+                    onClick={() => {
+                      if (retryUnlock) {
+                        void run(async () => {
+                          const status = await api.claudeDesktopStatus();
+                          setAccess(savedAccess(status));
+                          setAddressEdited(false);
+                          if (status.keyStoreError) throw status.keyStoreError;
+                        });
+                        return;
+                      }
+                      setAddressEdited(false); setModelRefresh(value => value + 1);
+                    }}>{modelsLoading ? "获取中…" : "刷新"}</button>
                 </div>
-                <ModelPicker required={false} preserveOptionOrder value={connection.model}
-                  options={nativeModels([...models, connection.model])} disabled={disabled}
+                <ModelPicker required={false} preserveOptionOrder readOnly={modelDiscovery} value={modelDiscovery ? previewModel : connection.model}
+                  options={modelDiscovery ? models : nativeModels([...models, connection.model])} disabled={disabled}
                   onChange={model => setConnection(current => ({ ...current, model }))} />
                 <p id="models-help" className="field-feedback" role="status" title={modelStatus || undefined}>{modelStatus}</p>
                 <div className="desktop-options">
@@ -322,7 +342,7 @@ export function ClaudeDesktop({ onChangeTool, draftRef, installationRef }: {
                 </div>}
               </div></div>
             </div>
-            <div className="action-row"><button id="apply" type="submit" className="primary" disabled={!canConfigure || (!connection.apiKey.trim() && !hasSavedKey)}>{busy ? "处理中…" : "一键配置"}</button></div>
+            <div className="action-row"><button id="apply" type="submit" className="primary" disabled={!canConfigure || (!hasInput && !sameGateway)}>{busy ? "处理中…" : "一键配置"}</button></div>
           </div>
         </form>}
       </section>

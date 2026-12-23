@@ -2,12 +2,15 @@ use crate::{
     claude,
     config::{self, Connection, Result},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
+
+mod keys;
+pub use keys::KeyStore;
 
 // A separate profile leaves CC Switch and user-created profiles untouched.
 const PROFILE: &str = "8a6b4459-8b93-4dc2-a094-b734be1a9190";
@@ -33,13 +36,12 @@ impl Default for Options {
     }
 }
 
-pub struct Store {
+pub struct Store<'a> {
     normal: PathBuf,
     third_party: PathBuf,
-    backup: PathBuf,
+    keys: &'a KeyStore,
 }
 
-#[derive(Serialize)]
 struct Snapshot {
     paths: Vec<PathBuf>,
     before: Vec<Option<Vec<u8>>>,
@@ -96,7 +98,7 @@ pub(crate) fn native_model(input: &str) -> bool {
     model_spec(input).is_ok()
 }
 
-fn profile(connection: &Connection, options: &Options) -> Result<Value> {
+fn fixed_models(connection: &Connection, options: &Options) -> Result<Vec<Value>> {
     let mut models = vec![model_spec(&connection.model)?];
     for name in &options.models {
         let spec = model_spec(name)?;
@@ -126,20 +128,27 @@ fn profile(connection: &Connection, options: &Options) -> Result<Value> {
             model["supports1m"] = json!(true);
         }
     }
-    Ok(json!({
+    Ok(models)
+}
+
+fn profile(connection: &Connection, options: &Options) -> Result<Value> {
+    let mut settings = json!({
         "inferenceProvider": "gateway",
         "inferenceCredentialKind": "static",
         "inferenceGatewayBaseUrl": claude::endpoint(&connection.base_url)?,
         "inferenceGatewayApiKey": if connection.api_key.trim().is_empty() { Value::Null } else { json!(config::key(&connection.api_key)?) },
         "inferenceGatewayAuthScheme": "bearer",
-        "inferenceModels": models,
         "modelDiscoveryEnabled": options.model_discovery,
         "modelPrefer1mContext": options.context_1m,
         "coworkEgressAllowedHosts": if options.allow_all_websites { json!(["*"]) } else { json!([]) },
         "builtinBrowserEnabled": true,
         "builtinBrowserBlockedDomains": [],
         "builtinBrowserDefaultDomainPolicy": if options.allow_all_websites { "allow" } else { "block" }
-    }))
+    });
+    if !options.model_discovery {
+        settings["inferenceModels"] = Value::Array(fixed_models(connection, options)?);
+    }
+    Ok(settings)
 }
 
 // Modern Windows builds store data in LOCALAPPDATA, including suffixed build names.
@@ -173,8 +182,8 @@ fn windows_directory(root: &Path, third_party: bool) -> Result<PathBuf> {
     }
 }
 
-impl Store {
-    pub fn new(backup: PathBuf, test_root: Option<&Path>) -> Result<Self> {
+impl<'a> Store<'a> {
+    pub fn new(keys: &'a KeyStore, test_root: Option<&Path>) -> Result<Self> {
         let (normal, third_party) = if let Some(root) = test_root {
             (root.join("Claude"), root.join("Claude-3p"))
         } else if cfg!(target_os = "macos") {
@@ -196,7 +205,7 @@ impl Store {
         Ok(Self {
             normal,
             third_party,
-            backup,
+            keys,
         })
     }
 
@@ -216,20 +225,58 @@ impl Store {
         let profile = document(config::read(&paths[0])?.as_deref())?;
         let meta = document(config::read(&paths[1])?.as_deref())?;
         let normal = document(config::read(&paths[3])?.as_deref())?;
-        let saved_key = profile["inferenceGatewayApiKey"].as_str();
+        let saved_key = profile["inferenceGatewayApiKey"]
+            .as_str()
+            .filter(|s| !s.is_empty());
+        let endpoint = gateway(&profile);
+        let refresh = match (saved_key, &endpoint) {
+            (Some(key), Some(url)) => self.refresh_key(key, url),
+            _ => Ok(None),
+        };
         Ok(
             json!({"profilePath": paths[0], "configured": meta["appliedId"] == PROFILE && normal["deploymentMode"] == "3p",
             "models": profile["inferenceModels"].as_array().map(|models| models.iter().filter_map(|model| model["name"].as_str()).collect::<Vec<_>>()).unwrap_or_default(),
-            "baseUrl": profile["inferenceGatewayBaseUrl"].as_str().and_then(|v| claude::endpoint(v).ok()),
+            "baseUrl": endpoint,
             "model": profile["inferenceModels"][0]["name"].as_str(),
-            "hasKey": saved_key.is_some_and(|key| !key.is_empty()),
-            "apiKey": saved_key.and_then(|key| config::key(key).ok()),
+            "hasKey": saved_key.is_some(),
+            "canRefresh": matches!(refresh, Ok(Some(_))),
+            "keyStoreError": refresh.err(),
             "modelDiscovery": profile["modelDiscoveryEnabled"].as_bool().unwrap_or(true),
             "context1m": profile["modelPrefer1mContext"].as_bool().unwrap_or(true),
             "allowAllWebsites": profile["coworkEgressAllowedHosts"].as_array().is_some_and(|hosts| hosts.iter().any(|host| host == "*"))
                 && profile["builtinBrowserDefaultDomainPolicy"].as_str().unwrap_or("allow") == "allow"
                 && profile["builtinBrowserEnabled"].as_bool().unwrap_or(false)}),
         )
+    }
+
+    fn refresh_key(&self, saved: &str, endpoint: &str) -> Result<Option<String>> {
+        if let Ok(plain) = config::key(saved) {
+            return Ok(Some(plain));
+        }
+        self.keys.load(endpoint)
+    }
+
+    pub fn credentials(&self, api_key: &str, base_url: &str) -> Result<Connection> {
+        let base_url = claude::endpoint(base_url)?;
+        let api_key = if api_key.trim().is_empty() {
+            let profile = document(config::read(&self.paths()[0])?.as_deref())?;
+            if gateway(&profile).as_ref() != Some(&base_url) {
+                return Err("更换 API 地址后，请重新输入对应的密钥。".into());
+            }
+            let saved = profile["inferenceGatewayApiKey"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("请输入 API 密钥。")?;
+            self.refresh_key(saved, &base_url)?
+                .ok_or("请重新输入密钥并保存一次，以便下次刷新模型。")?
+        } else {
+            config::key(api_key)?
+        };
+        Ok(Connection {
+            base_url,
+            api_key,
+            model: String::new(),
+        })
     }
 
     pub fn apply(&self, connection: &Connection, options: &Options) -> Result<()> {
@@ -243,6 +290,7 @@ impl Store {
             .iter()
             .map(|b| document(b.as_deref()))
             .collect::<Result<_>>()?;
+        let endpoint = claude::endpoint(&connection.base_url)?;
         if settings["inferenceGatewayApiKey"].is_null() {
             let saved_key = docs[0]["inferenceGatewayApiKey"]
                 .as_str()
@@ -250,8 +298,20 @@ impl Store {
             if saved_key.is_none() {
                 return Err("请输入 API 密钥。".into());
             }
+            if gateway(&docs[0]).as_ref() != Some(&endpoint) {
+                return Err("更换 API 地址后，请重新输入对应的密钥。".into());
+            }
             // Claude may encrypt the stored value. Preserve it verbatim on this device.
             settings["inferenceGatewayApiKey"] = docs[0]["inferenceGatewayApiKey"].clone();
+        }
+        let key_to_save = settings["inferenceGatewayApiKey"]
+            .as_str()
+            .and_then(|key| config::key(key).ok());
+        if options.model_discovery {
+            // Even a stale explicit list takes precedence over gateway discovery.
+            if let Some(profile) = docs[0].as_object_mut() {
+                profile.remove("inferenceModels");
+            }
         }
         for (key, value) in settings.as_object().ok_or("无法生成配置。")? {
             docs[0][key] = value.clone();
@@ -277,14 +337,8 @@ impl Store {
             before,
             after,
         };
-        config::private_dir(&self.backup)?;
-        // Preserve the pre-write state if an interrupted write needs recovery.
-        let record = serde_json::to_vec(&snapshot).map_err(|_| "无法生成桌面配置备份。")?;
-        config::atomic_write(
-            &self.backup.join(format!("{}.json", uuid::Uuid::new_v4())),
-            &record,
-            0o600,
-        )?;
+        // Keep rollback bytes in memory only. The profile can contain a new plaintext key
+        // until Claude imports it, so persisting the snapshot would bypass the OS store.
         for (index, path) in snapshot.paths.iter().enumerate() {
             let result = (|| {
                 if config::read(path)? != snapshot.before[index] {
@@ -295,19 +349,31 @@ impl Store {
                 config::atomic_write(path, &snapshot.after[index], 0o600)
             })();
             if let Err(error) = result {
-                // Only revert bytes still owned by this operation.
-                let mut restored = true;
-                for previous in (0..index).rev() {
-                    restored &= restore_one(&snapshot, previous).is_ok();
-                }
-                return Err(if restored {
-                    error
-                } else {
-                    "配置未完成，部分文件无法自动还原；原始备份已保留。".into()
-                });
+                return Err(rollback(&snapshot, index, error));
             }
         }
+        if let Some(key) = key_to_save {
+            self.keys
+                .save(&endpoint, &key)
+                .map_err(|error| rollback(&snapshot, snapshot.paths.len(), error))?;
+        }
         Ok(())
+    }
+}
+
+fn gateway(profile: &Value) -> Option<String> {
+    claude::endpoint(profile["inferenceGatewayBaseUrl"].as_str()?).ok()
+}
+
+fn rollback(snapshot: &Snapshot, written: usize, error: String) -> String {
+    let mut restored = true;
+    for previous in (0..written).rev() {
+        restored &= restore_one(snapshot, previous).is_ok();
+    }
+    if restored {
+        error
+    } else {
+        "配置未完成，部分文件已被其他程序修改或无法还原，请检查 Claude 配置。".into()
     }
 }
 
@@ -318,7 +384,7 @@ fn restore_one(snapshot: &Snapshot, index: usize) -> Result<()> {
         return Ok(());
     }
     if current.as_deref() != Some(snapshot.after[index].as_slice()) {
-        return Err("Claude 配置已改变，已保留当前文件及备份。".into());
+        return Err("Claude 配置已改变，已保留当前文件。".into());
     }
     match &snapshot.before[index] {
         Some(bytes) => config::atomic_write(path, bytes, 0o600),
@@ -351,6 +417,7 @@ mod tests {
     #[test]
     fn model_selection_does_not_change_catalog_order() {
         let options = Options {
+            model_discovery: false,
             models: vec![
                 "claude-haiku-5-5".into(),
                 "claude-sonnet-5-5".into(),
@@ -389,40 +456,182 @@ mod tests {
     }
 
     #[test]
-    fn reuses_saved_encrypted_key_when_the_endpoint_changes() {
+    fn encrypted_copy_refreshes_after_claude_encrypts_and_never_leaves_backend() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().join("backup"), Some(dir.path())).unwrap();
+        let keys = KeyStore::new(true);
+        let store = Store::new(&keys, Some(dir.path())).unwrap();
         let mut connection = connection();
         store.apply(&connection, &Options::default()).unwrap();
-        assert_eq!(store.inspect().unwrap()["apiKey"], connection.api_key);
+        let path = &store.paths()[0];
+        assert!(!store
+            .inspect()
+            .unwrap()
+            .to_string()
+            .contains(&connection.api_key));
+        let mut doc = document(config::read(path).unwrap().as_deref()).unwrap();
+        doc["inferenceGatewayApiKey"] = json!("encrypted-local-fixture");
+        fs::write(path, encoded(&doc).unwrap()).unwrap();
+        let reopened = Store::new(&keys, Some(dir.path())).unwrap();
+        let status = reopened.inspect().unwrap();
+        assert_eq!(status["hasKey"], true);
+        assert_eq!(status["canRefresh"], true);
+        assert!(status.get("apiKey").is_none());
+        assert!(!status.to_string().contains(&connection.api_key));
+        assert_eq!(
+            reopened
+                .credentials("", "https://EXAMPLE.com:443/v1/")
+                .unwrap()
+                .api_key,
+            connection.api_key
+        );
+        connection.api_key.clear();
+        connection.model.clear();
+        reopened.apply(&connection, &Options::default()).unwrap();
+        let saved = document(config::read(path).unwrap().as_deref()).unwrap();
+        assert_eq!(saved["inferenceGatewayApiKey"], "encrypted-local-fixture");
+    }
+
+    #[tokio::test]
+    async fn refresh_uses_the_desktop_copy_for_the_gateway_model_request() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/gateway", server.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let keys = KeyStore::new(true);
+        let store = Store::new(&keys, Some(dir.path())).unwrap();
+        let c = Connection {
+            base_url: url.clone(),
+            ..connection()
+        };
+        store.apply(&c, &Options::default()).unwrap();
+        let profile = &store.paths()[0];
+        let mut doc = document(config::read(profile).unwrap().as_deref()).unwrap();
+        doc["inferenceGatewayApiKey"] = json!("opaque");
+        fs::write(profile, encoded(&doc).unwrap()).unwrap();
+        let connection = store.credentials("", &format!("{url}/v1")).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut headers = BufReader::new(&socket)
+                .lines()
+                .map_while(std::io::Result::ok);
+            assert_eq!(headers.next().unwrap(), "GET /gateway/v1/models HTTP/1.1");
+            let headers: Vec<_> = headers.take_while(|line| !line.is_empty()).collect();
+            assert!(headers
+                .iter()
+                .any(|line| line == &format!("x-api-key: {}", c.api_key)));
+            assert!(headers
+                .iter()
+                .any(|line| line == "anthropic-version: 2023-06-01"));
+            let body = r#"{"data":[{"id":"claude-opus-5-6"},{"id":"claude-sonnet-5-6"}]}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let models = claude::models(connection).await.unwrap();
+        worker.join().unwrap();
+        assert_eq!(models, ["claude-opus-5-6", "claude-sonnet-5-6"]);
+    }
+
+    #[test]
+    fn saved_secret_cannot_follow_a_changed_url_even_if_profile_is_edited() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = KeyStore::new(true);
+        let store = Store::new(&keys, Some(dir.path())).unwrap();
+        let mut c = connection();
+        store.apply(&c, &Options::default()).unwrap();
         let path = &store.paths()[0];
         let mut doc = document(config::read(path).unwrap().as_deref()).unwrap();
         doc["inferenceGatewayApiKey"] = json!("encrypted-local-fixture");
         fs::write(path, encoded(&doc).unwrap()).unwrap();
+        c.api_key.clear();
+        for url in [
+            "https://example.com/other",
+            "http://example.com",
+            "https://example.com:8443",
+            "https://other.example",
+        ] {
+            c.base_url = url.into();
+            assert!(store.credentials("", url).is_err());
+            assert!(store.apply(&c, &Options::default()).is_err());
+        }
+        doc["inferenceGatewayBaseUrl"] = json!(c.base_url);
+        fs::write(path, encoded(&doc).unwrap()).unwrap();
+        assert!(store.credentials("", &c.base_url).is_err());
+        assert_eq!(store.inspect().unwrap()["canRefresh"], false);
+        c.api_key = "sk-new-test-placeholder".into();
+        store.apply(&c, &Options::default()).unwrap();
+        assert_eq!(keys.load(&c.base_url).unwrap().unwrap(), c.api_key);
+        assert!(keys.load("https://example.com").unwrap().is_none());
+    }
+
+    #[test]
+    fn discovery_removes_legacy_list_without_decrypting_or_replacing_claude_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = KeyStore::new(true);
+        let store = Store::new(&keys, Some(dir.path())).unwrap();
+        let mut c = connection();
+        let path = &store.paths()[0];
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let doc = json!({"inferenceGatewayApiKey": "opaque", "inferenceGatewayBaseUrl": "https://example.com",
+            "inferenceModels": [{"name": "claude-opus-5-5"}], "modelDiscoveryEnabled": true, "unrelated": true});
+        fs::write(path, encoded(&doc).unwrap()).unwrap();
         let status = store.inspect().unwrap();
-        assert_eq!(status["hasKey"], true);
-        assert!(status["apiKey"].is_null());
-        connection.api_key.clear();
-        store.apply(&connection, &Options::default()).unwrap();
-        let after = config::read(path).unwrap();
+        assert_eq!(status["canRefresh"], false);
+        assert!(store.credentials("", &c.base_url).is_err());
+        c.api_key.clear();
+        c.model.clear();
+        store.apply(&c, &Options::default()).unwrap();
+        let saved = document(config::read(path).unwrap().as_deref()).unwrap();
+        assert!(!saved.as_object().unwrap().contains_key("inferenceModels"));
+        assert_eq!(saved["inferenceGatewayApiKey"], "opaque");
+        assert_eq!(saved["unrelated"], true);
+        assert!(keys.load("https://example.com").unwrap().is_none());
+        c.api_key = "sk-test-reentered".into();
+        store.apply(&c, &Options::default()).unwrap();
         assert_eq!(
-            document(after.as_deref()).unwrap()["inferenceGatewayApiKey"],
-            "encrypted-local-fixture"
+            keys.load("https://example.com").unwrap().unwrap(),
+            c.api_key
         );
-        connection.base_url = "https://different.example".into();
-        store.apply(&connection, &Options::default()).unwrap();
-        let updated = document(config::read(path).unwrap().as_deref()).unwrap();
+    }
+
+    #[test]
+    fn locked_key_store_rolls_back_config_without_persisting_an_unprotected_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = KeyStore::new(true);
+        let store = Store::new(&keys, Some(dir.path())).unwrap();
+        let mut c = connection();
+        store.apply(&c, &Options::default()).unwrap();
+        let old = store
+            .paths()
+            .iter()
+            .map(fs::read)
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        keys.fail_next_access();
+        c.api_key = "sk-next-placeholder".into();
+        let err = store.apply(&c, &Options::default()).unwrap_err();
+        assert!(!err.contains(&c.api_key));
+        assert!(err.contains("系统凭据"));
+        for (path, bytes) in store.paths().iter().zip(old) {
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
         assert_eq!(
-            updated["inferenceGatewayBaseUrl"],
-            "https://different.example"
+            keys.load("https://example.com").unwrap().unwrap(),
+            connection().api_key
         );
-        assert_eq!(updated["inferenceGatewayApiKey"], "encrypted-local-fixture");
     }
 
     #[test]
     fn preserves_existing_profiles_and_unrelated_settings() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().join("backup"), Some(dir.path())).unwrap();
+        let keys = KeyStore::new(true);
+        let store = Store::new(&keys, Some(dir.path())).unwrap();
         let paths = store.paths();
         fs::create_dir_all(paths[1].parent().unwrap()).unwrap();
         fs::create_dir_all(paths[3].parent().unwrap()).unwrap();
@@ -439,15 +648,13 @@ mod tests {
             document(config::read(&paths[3]).unwrap().as_deref()).unwrap()["mcpServers"],
             json!({})
         );
-        assert_eq!(
-            store.inspect().unwrap()["models"],
-            json!(["claude-sonnet-4-6"])
-        );
+        assert_eq!(store.inspect().unwrap()["models"], json!([]));
     }
     #[test]
     fn malformed_metadata_never_changes_any_file() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().join("backup"), Some(dir.path())).unwrap();
+        let keys = KeyStore::new(true);
+        let store = Store::new(&keys, Some(dir.path())).unwrap();
         let paths = store.paths();
         fs::create_dir_all(paths[1].parent().unwrap()).unwrap();
         fs::write(&paths[1], br#"{"entries":{}}"#).unwrap();
@@ -487,6 +694,15 @@ mod tests {
         let settings = profile(&connection(), &options).unwrap();
         assert_eq!(settings["modelDiscoveryEnabled"], true);
         assert_eq!(settings["modelPrefer1mContext"], true);
+        assert!(settings.get("inferenceModels").is_none());
+        let settings = profile(
+            &connection(),
+            &Options {
+                model_discovery: false,
+                ..options
+            },
+        )
+        .unwrap();
         assert_eq!(settings["inferenceModels"].as_array().unwrap().len(), 2);
         assert!(settings["inferenceModels"]
             .as_array()
@@ -510,7 +726,8 @@ mod tests {
     #[test]
     fn desktop_network_access_round_trips_and_can_be_revoked() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().join("backup"), Some(dir.path())).unwrap();
+        let keys = KeyStore::new(true);
+        let store = Store::new(&keys, Some(dir.path())).unwrap();
         assert_eq!(store.inspect().unwrap()["allowAllWebsites"], false);
         let mut options = Options {
             allow_all_websites: true,

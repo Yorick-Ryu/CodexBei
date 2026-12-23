@@ -323,17 +323,17 @@ struct AppState {
     official_login: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     claude: Mutex<claude::Store>,
     desktop_root: PathBuf,
-    desktop_lock: Mutex<()>,
+    desktop_keys: Mutex<claude_desktop::KeyStore>,
     incoming: Mutex<Incoming>,
     service: tokio::sync::Mutex<matching::Service>,
     test_mode: bool,
 }
-fn desktop_store(state: &AppState) -> Result<claude_desktop::Store> {
+fn desktop_store<'a>(
+    state: &AppState,
+    keys: &'a claude_desktop::KeyStore,
+) -> Result<claude_desktop::Store<'a>> {
     let isolated = state.desktop_root.join("test-data");
-    claude_desktop::Store::new(
-        state.desktop_root.join("backups"),
-        state.test_mode.then_some(isolated.as_path()),
-    )
+    claude_desktop::Store::new(keys, state.test_mode.then_some(isolated.as_path()))
 }
 #[tauri::command]
 async fn claude_desktop_installation(state: State<'_, AppState>) -> Result<Value> {
@@ -348,18 +348,30 @@ async fn repair_claude_desktop_runtime(state: State<'_, AppState>) -> Result<Val
 }
 
 #[tauri::command]
-fn claude_desktop_status(state: State<AppState>) -> Result<Value> {
-    let _guard = lock(&state.desktop_lock)?;
-    desktop_store(&state)?.inspect()
+async fn claude_desktop_models(
+    api_key: String,
+    base_url: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>> {
+    let connection = {
+        let keys = lock(&state.desktop_keys)?;
+        desktop_store(&state, &keys)?.credentials(&api_key, &base_url)?
+    };
+    claude::models(connection).await
 }
 #[tauri::command]
-fn configure_claude_desktop(
+async fn claude_desktop_status(state: State<'_, AppState>) -> Result<Value> {
+    let keys = lock(&state.desktop_keys)?;
+    desktop_store(&state, &keys)?.inspect()
+}
+#[tauri::command]
+async fn configure_claude_desktop(
     connection: Connection,
     options: Option<claude_desktop::Options>,
-    state: State<AppState>,
+    state: State<'_, AppState>,
 ) -> Result<Value> {
-    let _guard = lock(&state.desktop_lock)?;
-    let store = desktop_store(&state)?;
+    let keys = lock(&state.desktop_keys)?;
+    let store = desktop_store(&state, &keys)?;
     store.apply(&connection, &options.unwrap_or_default())?;
     store.inspect()
 }
@@ -809,8 +821,8 @@ async fn incoming_claude_desktop(state: State<'_, AppState>) -> Result<Value> {
     if incoming.revision != revision {
         return Ok(Value::Null);
     }
-    let _guard = lock(&state.desktop_lock)?;
-    let store = desktop_store(&state)?;
+    let keys = lock(&state.desktop_keys)?;
+    let store = desktop_store(&state, &keys)?;
     let status = store.inspect()?;
     let options = claude_desktop::Options {
         model_discovery: status["modelDiscovery"].as_bool().unwrap_or(true),
@@ -1073,7 +1085,7 @@ pub fn run() {
                 official_login: Mutex::new(None),
                 claude: Mutex::new(claude),
                 desktop_root,
-                desktop_lock: Mutex::new(()),
+                desktop_keys: Mutex::new(claude_desktop::KeyStore::new(test_mode)),
                 incoming: Mutex::new(Incoming {
                     pending: None,
                     last: None,
@@ -1133,6 +1145,7 @@ pub fn run() {
             repair_claude_desktop_runtime,
             claude_desktop_installation,
             claude_desktop_status,
+            claude_desktop_models,
             configure_claude_desktop,
             open_wallet,
             windows_diagnostics,

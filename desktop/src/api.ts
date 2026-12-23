@@ -67,7 +67,7 @@ export type DiagnosticReport = {
   checks: { name: string; status: "ok" | "warning" | "info"; detail: string }[];
 };
 export type Connection = { apiKey: string; baseUrl: string; model: string };
-export type ClaudeDesktopStatus = { profilePath: string; configured: boolean; models?: string[]; baseUrl?: string | null; model?: string | null; hasKey?: boolean; apiKey?: string | null; modelDiscovery?: boolean; context1m?: boolean; allowAllWebsites?: boolean };
+export type ClaudeDesktopStatus = { profilePath: string; configured: boolean; models?: string[]; baseUrl?: string | null; model?: string | null; hasKey?: boolean; canRefresh?: boolean; keyStoreError?: string | null; modelDiscovery?: boolean; context1m?: boolean; allowAllWebsites?: boolean };
 export type ClaudeDesktopOptions = { modelDiscovery: boolean; context1m: boolean; allowAllWebsites: boolean; models: string[] };
 export function installationLabel(v: { kind: string; runtimeVersion: string | null; appVersion?: string }) {
   if (v.kind === "claude") return `Claude Code · ${v.runtimeVersion || "未知"}`;
@@ -119,6 +119,8 @@ export function toolApi(tool: Tool) {
   openClaudeDesktopOfflineInstaller: () => invoke<void>("open_claude_desktop_offline_installer"),
   repairClaudeDesktopRuntime: () => invoke<{ repaired: boolean; version: string; targets: string[] }>("repair_claude_desktop_runtime"),
   claudeDesktopInstallation: () => invoke<{ installed: boolean; platform: string; runtimeMissing: boolean; localRuntimeBuild?: string | null; runtimePending?: boolean }>("claude_desktop_installation"),
+  claudeDesktopModels: (apiKey: string, baseUrl: string) =>
+    invoke<string[]>("claude_desktop_models", { apiKey, baseUrl }),
   claudeDesktopStatus: () => invoke<ClaudeDesktopStatus>("claude_desktop_status"),
   incomingClaudeDesktop: () => invoke<ClaudeDesktopStatus | null>("incoming_claude_desktop"),
   configureClaudeDesktop: (connection: Connection, options: ClaudeDesktopOptions) =>

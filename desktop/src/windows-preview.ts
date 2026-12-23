@@ -33,8 +33,9 @@ mockIPC(async (cmd, raw) => {
       runtimeMissing: missingClaudeRuntime,
     };
     if (cmd === "claude_desktop_status") return savedClaudeDesktop
-      ? { configured: true, hasKey: true, apiKey: "sk-demo-claude-desktop-preview", baseUrl: defaultClaudeAddress, model: "claude-sonnet-test", models: ["claude-sonnet-test"] }
+      ? { configured: true, hasKey: true, canRefresh: true, baseUrl: defaultClaudeAddress, modelDiscovery: true, models: [] }
       : { configured: false, models: [] };
+    if (cmd === "claude_desktop_models") return ["claude-opus-5-6", "claude-sonnet-5-6"];
     if (cmd === "incoming_claude_desktop" || cmd === "open_claude_desktop_offline_installer") return null;
     if (cmd === "repair_claude_desktop_runtime") {
       missingClaudeRuntime = false;
