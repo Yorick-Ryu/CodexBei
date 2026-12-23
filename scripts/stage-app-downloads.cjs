@@ -4,6 +4,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { prepare } = require('./prepare-app-release.cjs');
 const { origin } = require('../worker/releases.cjs');
+const { minimumSystemVersion } = require('../src-tauri/tauri.conf.json').bundle.macOS;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function stage(source, destination) {
   const release = prepare(source, `${origin}/downloads/`, '');
@@ -52,6 +53,7 @@ function stage(source, destination) {
   fs.writeFileSync(path.join(destination, 'favicon.ico'), favicon);
   const values = {
     VERSION: version,
+    MAC_MIN_VERSION: minimumSystemVersion.replace(/\.0$/, ''),
     FAVICON_URL: `/favicon.ico?v=${hash(favicon).slice(0, 12)}`,
     SCRIPT_URL: publishAsset('app.js'), STYLE_URL: publishAsset('style.css'),
     BRAND_ICON: svg('desktop/assets/brand/codexbei.svg'),

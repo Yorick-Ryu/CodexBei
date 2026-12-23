@@ -219,7 +219,6 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
     null,
   );
   const [dialogError, setDialogError] = useState("");
-  const dialog = useRef<HTMLDialogElement>(null);
   const successTitle = useRef<HTMLHeadingElement>(null);
   const historyTitle = useRef<HTMLHeadingElement>(null);
   const busyRef = useRef(true);
@@ -273,7 +272,6 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
       setPage("success");
       setVersionOpen(false);
       setVersionDraft(null);
-      dialog.current?.close();
       setSelectedBackup(null);
       acceptInspection(await api.inspect(), "configured");
       setMatching(await api.check());
@@ -608,7 +606,6 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
     void run(async () => {
       const result = await api.restore(id);
       if (!result.canceled) {
-        dialog.current?.close();
         setSelectedBackup(null);
         setBackups(await api.backups());
         acceptInspection(await api.inspect());
@@ -1262,7 +1259,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
         onMatch={acceptVersionMatch}
         onPending={setVersionPending}
       />
-      <Modal id="backup-preview" dialogRef={dialog} titleId="backup-dialog-title"
+      <Modal id="backup-preview" titleId="backup-dialog-title"
         descriptionId="backup-preview-note" title="历史配置" size="wide" tall
         open={!!selectedBackup} onClose={() => setSelectedBackup(null)}>
         {selectedBackup && (
@@ -1308,7 +1305,6 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
                   void run(async () => {
                     const result = await api.deleteBackup(selectedBackup.id);
                     if (!result.canceled) {
-                      dialog.current?.close();
                       setSelectedBackup(null);
                       setBackups(await api.backups());
                     }

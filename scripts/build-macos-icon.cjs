@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { minimumSystemVersion } = require('../src-tauri/tauri.conf.json').bundle.macOS;
 
 const root = path.resolve(__dirname, '..');
 if (process.platform !== 'darwin') {
@@ -13,7 +14,7 @@ const result = spawnSync('xcrun', [
   'actool', path.join(root, 'desktop/assets/brand/CodexBei.icon'),
   '--compile', output,
   '--platform', 'macosx',
-  '--minimum-deployment-target', '13.0',
+  '--minimum-deployment-target', minimumSystemVersion,
   '--app-icon', 'CodexBei',
   '--output-partial-info-plist', path.join(output, 'partial.plist'),
 ], { cwd: root, stdio: 'inherit' });

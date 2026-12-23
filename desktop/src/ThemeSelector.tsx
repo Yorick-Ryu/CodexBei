@@ -25,6 +25,7 @@ export function ThemeSelector() {
     <div
       id="theme"
       className="theme-switch"
+      data-appearance={appearance}
       role="radiogroup"
       aria-label="外观主题"
     >

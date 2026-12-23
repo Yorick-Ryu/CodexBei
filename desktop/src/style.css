@@ -676,7 +676,7 @@ select {
   border-radius: 50%;
   background: #ef4444;
 }
-.template-update:has(.template-update-dot:not([hidden])) {
+main[data-template-update="true"] .template-update {
   color: var(--text);
 }
 #preview pre {
@@ -948,10 +948,10 @@ pre {
   pointer-events: none;
   z-index: -1;
 }
-.theme-switch:has(input[value="dark"]:checked)::before {
+.theme-switch[data-appearance="dark"]::before {
   transform: translateX(var(--theme-item));
 }
-.theme-switch:has(input[value="light"]:checked)::before {
+.theme-switch[data-appearance="light"]::before {
   transform: translateX(calc(2 * var(--theme-item)));
 }
 .theme-switch label {
@@ -966,7 +966,7 @@ pre {
 .theme-switch label:hover {
   color: var(--text);
 }
-.theme-switch label:has(input:checked) {
+.theme-switch input:checked + svg {
   color: var(--text);
 }
 .theme-switch label:has(input:focus-visible) {
@@ -1288,8 +1288,10 @@ main[data-channel-updating] .channel-segments[data-channel]::before {
   color: var(--text);
   background: var(--hover);
 }
-.channel-segment input:disabled:not(:checked) + span {
-  color: color-mix(in srgb, var(--muted) 50%, var(--bg));
+@supports (color: color-mix(in srgb, black, white)) {
+  .channel-segment input:disabled:not(:checked) + span {
+    color: color-mix(in srgb, var(--muted) 50%, var(--bg));
+  }
 }
 .channel-segment input:checked + span {
   color: var(--on-accent);
@@ -1309,7 +1311,7 @@ main[data-channel-updating] .channel-segments[data-channel]::before {
 }
 
 /* Keep the existing form appearance while a short routing write holds the lock. */
-main[data-channel-updating] .login-option:has(input:disabled),
+main[data-channel-updating] .login-option,
 main[data-channel-updating] :is(#choose, #open-config, #refresh-models, #change-version):disabled,
 main[data-channel-updating][data-has-key="true"] :is(#toggle-key, #clear-key):disabled,
 main[data-channel-updating][data-has-base-url="true"] #clear-base-url:disabled,
@@ -1358,7 +1360,7 @@ main[data-channel-updating] .select-trigger:disabled {
   box-sizing: border-box;
   inset: var(--window-controls-height) 0 0;
   width: min(400px, calc(100vw - 32px));
-  max-height: calc(100dvh - var(--window-controls-height) - 48px);
+  max-height: calc(100vh - var(--window-controls-height) - 48px);
   margin: auto;
   padding: 0;
   overflow: hidden;
@@ -1368,7 +1370,11 @@ main[data-channel-updating] .select-trigger:disabled {
   border-radius: var(--radius-surface);
   box-shadow: 0 16px 56px #0005;
 }
+.modal:not([open]) { display: none; }
 .modal[open] { display: flex; flex-direction: column; }
+.modal--legacy { position: fixed; height: fit-content; }
+.modal--legacy + .backdrop, ._dialog_overlay { position: fixed; inset: var(--window-controls-height) 0 0; }
+.modal--legacy + .backdrop { background: #0006; }
 #version-choice { overflow: visible; }
 .modal--wide { width: min(520px, calc(100vw - 32px)); }
 .modal--tall { height: 540px; }
@@ -1402,10 +1408,13 @@ body[data-platform="windows"] .modal:has(.settings-list)::backdrop { backdrop-fi
 .settings-theme-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 0 8px; }
 
 /* Compact connection view: the input provides the form's visual boundary. */
-.app-header { border-bottom-color: color-mix(in srgb, var(--border) 45%, transparent); }
+@supports (color: color-mix(in srgb, black, white)) {
+  .app-header { border-bottom-color: color-mix(in srgb, var(--border) 45%, transparent); }
+  .tabs button[aria-selected="true"] { background: color-mix(in srgb, var(--hover) 50%, transparent); }
+}
 .tabs { height: 26px; gap: 4px; }
 .tabs button { padding-inline: 9px; font-size: 11px; font-weight: 500; border-radius: 6px; }
-.tabs button[aria-selected="true"] { background: color-mix(in srgb, var(--hover) 50%, transparent); font-weight: 500; }
+.tabs button[aria-selected="true"] { font-weight: 500; }
 .tabs button[aria-selected="false"] { color: var(--subtle); }
 .tabs .agent-icon { width: 16px; height: 16px; }
 .tabs button:disabled .agent-icon { filter: grayscale(1); opacity: .65; }
@@ -1494,7 +1503,7 @@ main[data-restoring][data-restore-ready] #apply:disabled { opacity: 1; }
 .quota-official .quota-refresh { margin-left: auto; }
 .quota-plan-type + .quota-refresh { margin-left: 0; }
 
-.quota-content:has(> .quota-row:only-child) { grid-template-columns: minmax(0, 1fr); }
+.quota-content > .quota-row:only-child { grid-column: 1 / -1; }
 
 .quota-plans-toggle { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-shrink: 0; padding: 4px 0; border: 0; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
 .quota-plans-toggle:hover { color: var(--text); background: transparent; }

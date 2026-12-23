@@ -1,8 +1,11 @@
-import { useEffect, useId, useRef, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
+import dialogPolyfill from "dialog-polyfill";
 import { CloseIcon } from "./icons";
 
+const needsDialogPolyfill = typeof document.createElement("dialog").showModal !== "function";
+
 export function Modal({ open, onClose, title, children, id, titleId, descriptionId,
-  closeLabel, closeDisabled = false, size = "default", tall = false, dialogRef,
+  closeLabel, closeDisabled = false, size = "default", tall = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -15,21 +18,27 @@ export function Modal({ open, onClose, title, children, id, titleId, description
   closeDisabled?: boolean;
   size?: "default" | "wide";
   tall?: boolean;
-  dialogRef?: RefObject<HTMLDialogElement>;
 }) {
-  const internal = useRef<HTMLDialogElement>(null);
-  const ref = dialogRef || internal;
+  const ref = useRef<HTMLDialogElement>(null);
   const generatedId = useId();
   const headingId = titleId || generatedId;
   useEffect(() => {
     const element = ref.current;
     if (open && element && !element.open) {
+      // Monterey's original WebKit lacks modal dialogs and focus restoration.
+      if (needsDialogPolyfill) {
+        dialogPolyfill.registerDialog(element);
+        const opener = document.activeElement;
+        if (opener instanceof HTMLElement) {
+          element.addEventListener("close", () => opener.focus({ preventScroll: true }), { once: true });
+        }
+      }
       element.showModal();
       element.focus({ preventScroll: true });
     } else if (!open && element?.open) element.close();
   }, [open, ref]);
   return <dialog id={id} ref={ref} tabIndex={-1}
-    className={`modal modal--${size}${tall ? " modal--tall" : ""}`}
+    className={`modal modal--${size}${tall ? " modal--tall" : ""}${needsDialogPolyfill ? " modal--legacy" : ""}`}
     aria-labelledby={headingId} aria-describedby={descriptionId}
     onCancel={event => {
       event.preventDefault();

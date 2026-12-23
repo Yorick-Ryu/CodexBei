@@ -16,7 +16,7 @@ npm run test:ui           # React 交互与视觉检查
 npm run check             # TypeScript / Vite / Rust Clippy
 ```
 
-默认构建当前主机架构，产物在 `src-tauri/target/release/bundle/`。跨架构需先安装对应 Rust target，再通过 `npm run build -- --target ...` 构建。macOS 最低版本为 13；Windows 安装包语言为简体中文和英文，系统 WebView2 不重复打包。离线安装场景需额外分发 WebView2。
+默认构建当前主机架构，产物在 `src-tauri/target/release/bundle/`。跨架构需先安装对应 Rust target，再通过 `npm run build -- --target ...` 构建。CodexBei 的 Apple 芯片和 Intel 构建均以 macOS 12.0（Monterey）为最低目标，所配置的第三方客户端有各自的系统要求。Windows 安装包语言为简体中文和英文，系统 WebView2 不重复打包。离线安装场景需额外分发 WebView2。
 本地普通构建不等同于正式签名、公证发布；正式 macOS 入口见 [签名与公证](docs/macos-signing.md)。
 应用内更新、签名密钥和后续发布流程见 [自动更新](docs/auto-update.md)。
 
@@ -53,3 +53,5 @@ Codex 配置默认位于 `$CODEX_HOME/config.toml` 或 `~/.codex/config.toml`，
 
 UI 测试使用模拟 IPC，Rust 测试使用临时文件。真实原生验证使用 Debug 构建并设置绝对路径 `CODEXBEI_TEST_ROOT`，将配置、缓存、备份全部隔离；该入口在 Release 中不存在。测试过程中不要操作真实 Codex 配置。
 React 测试当前使用 macOS 的 Google Chrome，截图输出到忽略目录 `artifacts/tauri-ui/`。
+
+验证 macOS 12 兼容性时，先运行 `npm run build:react`。本机装有 Playwright WebKit 后，可运行 `CODEXBEI_TEST_BROWSER=webkit node --test --test-name-pattern="early Monterey" test/react.e2e.cjs`，模拟早期 WebKit 缺少原生弹窗和数组 `at()` 方法的情况。此测试只覆盖前端交互，应用启动仍需在 Monterey 上验证。

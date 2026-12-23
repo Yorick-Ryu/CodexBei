@@ -36,7 +36,7 @@ export function EditablePicker({
     ? options.filter(option => option.toLowerCase().includes(query))
     : [...new Set((preserveOptionOrder ? [...options, value] : [value, ...options]).filter(option => option.trim()))];
   const clearLabel = `清空 ${label}`;
-  return <Combobox as="div" className="select-control picker-control"
+  return <Combobox as="div" className="select-control picker-control" data-clearable={!!clearId}
     value={value} disabled={disabled} onClose={() => setQuery("")}
     onChange={next => { if (next !== null && next !== value) onChange(next); }}>
     <ComboboxInput id={id} ref={input} type={type} aria-label={label} aria-describedby={helpId} data-value={value}

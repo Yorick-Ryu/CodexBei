@@ -47,7 +47,7 @@ function describe(result: Measurement | null | undefined) {
   const rate = `${successes}/${successes + failures.length} 成功`;
   const reasons = failures.map(failureLabel);
   return {
-    text: [latency, rate, reasons.at(-1)].filter(Boolean).join(" · "),
+    text: [latency, rate, reasons[reasons.length - 1]].filter(Boolean).join(" · "),
     title: [rate, medianMs !== null && `延迟中位数 ${latency}`, reasons.length > 0 && `失败原因依次为${reasons.join("、")}`].filter(Boolean).join("，"),
   };
 }

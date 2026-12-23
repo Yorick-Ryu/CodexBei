@@ -23,6 +23,14 @@ async function fixture(options = {}) {
     ? webkit.launch({ headless: true })
     : chromium.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true }));
   const context = await browser.newContext({ viewport: { width: 600, height: 460 }, colorScheme: 'dark' });
+  if (options.earlyMonterey) await context.addInitScript(() => {
+    // Exercise the missing APIs of Safari 15.0–15.3 independently of the host OS.
+    delete HTMLDialogElement.prototype.showModal;
+    delete HTMLDialogElement.prototype.close;
+    delete window.HTMLDialogElement;
+    delete Array.prototype.at;
+    delete HTMLElement.prototype.inert;
+  });
   await context.addInitScript({ content: mocks + `
     mockWindows('main');
     window.fixtureState = { apiKey: ${JSON.stringify(options.savedKey ?? 'sk-saved-fixture-not-real-key')}, hasKey: ${!!(options.savedKey ?? 'sk-saved-fixture-not-real-key')}, modelChannel: ${JSON.stringify(options.modelChannel || 'api')}, keepOfficialLogin: ${!!options.keepOfficialLogin}, baseUrl: ${JSON.stringify(options.baseUrl || 'https://api.beiapi.cn/v1')}, model: 'gpt-6-astra', file: '/isolated/config/config.toml', platform: ${JSON.stringify(options.platform || 'macos')}, testMode: true };
@@ -2006,6 +2014,37 @@ test('React: Windows diagnostics starts fresh, shows result logs and copies the 
   } finally { await f.close(); }
 });
 
+
+test('React: early Monterey supports modal dialogs, version selection and gateway measurements', async () => {
+  const f = await fixture({ earlyMonterey: true }); const { page } = f;
+  try {
+    const settings = page.getByRole('button', { name: '设置', exact: true });
+    await settings.focus();
+    await settings.press('Enter');
+    const dialog = page.getByRole('dialog', { name: '设置' });
+    await dialog.waitFor();
+    assert.equal(await page.locator('.modal--legacy + .backdrop').isVisible(), true);
+    await page.getByRole('radio', { name: '雾白' }).check();
+    assert.equal(await page.locator('#theme').getAttribute('data-appearance'), 'light');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await settings.evaluate(el => el === document.activeElement), true);
+    await chooseTheme(page, '跟随系统');
+    await page.locator('#toggle-settings').click();
+    await page.locator('#change-version').click();
+    await chooseSetting(page, '#installation', 'manual');
+    await page.locator('#runtime-version').waitFor();
+    await page.getByRole('button', { name: '关闭版本选择' }).click();
+    await page.locator('#version-choice').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('._dialog_overlay, .backdrop').count(), 0);
+    await page.evaluate(() => {
+      window.fixtureGateways = { 'https://api.beiapi.top': { medianMs: 24, successes: 2, failures: ['timeout'] } };
+    });
+    await page.getByRole('button', { name: '选择 API 地址', exact: true }).click();
+    await page.getByText('24 ms · 2/3 成功 · 超时', { exact: true }).waitFor();
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
 
 test('React: shared modal shell matches across dialogs and restores focus on Escape', async () => {
   const f = await fixture({ platform: 'windows' }); const { page } = f;

@@ -43,7 +43,7 @@
       "icons/128x128.png"
     ],
     "macOS": {
-      "minimumSystemVersion": "13.0"
+      "minimumSystemVersion": "12.0"
     },
     "windows": {
       "nsis": {

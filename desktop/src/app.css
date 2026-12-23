@@ -1,4 +1,5 @@
 #root {
+  height: 100%;
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -91,7 +92,7 @@
 .select-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-trigger > svg { color: var(--muted); }
 .select-trigger:hover:not(:disabled) { border-color: var(--border-strong); }
-.select-trigger:focus-visible, .select-trigger[aria-expanded="true"] { outline: none; border-color: var(--focus); }
+.select-trigger:is(:focus-visible, [aria-expanded="true"]) { outline: none; border-color: var(--focus); }
 .select-menu {
   --anchor-max-height: 240px;
   z-index: 10;
@@ -126,7 +127,7 @@
 .select-option[data-focus] { background: var(--hover); }
 .select-option[data-disabled] { color: var(--subtle); cursor: not-allowed; }
 .picker-control input { padding-right: 40px; }
-.picker-control:has(.picker-clear) input { padding-right: 68px; }
+.picker-control[data-clearable="true"] input { padding-right: 68px; }
 .picker-clear { position: absolute; top: 5px; right: 37px; }
 .picker-toggle {
   position: absolute;

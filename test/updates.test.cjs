@@ -79,6 +79,7 @@ test('download staging excludes private files, preserves old releases and refuse
     stage(source, destination);
     const page = fs.readFileSync(path.join(destination, 'index.html'), 'utf8');
     assert.equal(page.includes('{{'), false);
+    assert.match(page, /macOS 12\+/);
     assert.match(page, /href="\/downloads\/latest\/CodexBei_x64-setup\.exe"/);
     assert.equal(fs.existsSync(path.join(destination, 'downloads/0.1.0/private.key')), false);
     assert.equal(fs.readFileSync(path.join(destination, 'downloads/0.0.1/old.exe'), 'utf8'), 'old');
