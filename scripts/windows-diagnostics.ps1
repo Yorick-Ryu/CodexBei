@@ -306,7 +306,7 @@ function Get-LocalProxyAdvice([string]$Target, [string]$Path) {
     if (!(Test-LocalHttpRoute $Target $proxy)) { return }
     if ($exists) { return "直连失败，Codex .env 中的 HTTP 代理 $proxy 可达。请保持代理运行，完全退出并重新打开 Codex。" }
     $targets.Add([pscustomobject]@{ source='addDotEnv'; name='HTTPS_PROXY'; value=$proxy; line=0; target=$Target })
-    return "直连失败，经 $proxy 已收到接口响应。确认这是你信任的本机代理后，可点击「尝试修复」为 Codex 启用。"
+    return "直连失败，经 $proxy 已收到接口响应。确认这是你信任的本机代理后，可为 Codex 启用该代理。"
 }
 function Add-CodexProxy([string]$Path, $Item) {
     $uri = [Uri]$Item.target
@@ -467,14 +467,65 @@ function Save-DotEnv([string]$Path, [string]$Original, [string]$Edited) {
         [IO.File]::Replace($tmp, $Path, [NullString]::Value)
     } finally { [IO.File]::Delete($tmp) }
 }
-function Get-UserProxy([string]$Name) {
+function Get-UserVariable([string]$Name) {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
     if (!$key) { return $null }
     try { return $key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames') }
     finally { $key.Dispose() }
 }
-function Remove-UserProxy([string]$Name) {
+function Remove-UserVariable([string]$Name) {
     [Environment]::SetEnvironmentVariable($Name, [NullString]::Value, 'User')
+}
+# A custom launcher can be intentional. Never run or resolve the supplied path.
+function Test-CliPathValue($Value) {
+    return ($Value -is [string] -and $Value.Length -le 1024 -and
+        $Value -match '^(?:[a-z]:|%[a-z_][a-z_0-9]*%)[\\/][^:*?"<>|\x00-\x1f]+\.(exe|cmd|bat)\z')
+}
+function Get-CliPath([string]$Scope) {
+    if ($Scope -eq 'User') { return Get-UserVariable 'CODEX_CLI_PATH' }
+    return [Environment]::GetEnvironmentVariable('CODEX_CLI_PATH', $Scope)
+}
+function Inspect-CliPath {
+    $userPath = $null
+    $machineClear = $false
+    foreach ($scope in @('Process','User','Machine')) {
+        $name = "CODEX_CLI_PATH：$scope"
+        try { $value = Get-CliPath $scope }
+        catch { Add-Check $name 'warning' 'READ_FAILED'; continue }
+        if ($null -eq $value -or $value -ceq '') {
+            Add-Check $name 'ok' 'UNSET'
+            if ($scope -eq 'Machine') { $machineClear = $true }
+            continue
+        }
+        $detail = '已设置，格式无法确认，已隐藏内容。'
+        if (Test-CliPathValue $value) {
+            $detail = "自定义路径=$value"
+            if ($scope -eq 'User') { $userPath = $value }
+            if ($value -match '[\\/]codex-history-compat\.exe\z') { $detail += '（历史记录兼容工具）' }
+        }
+        if ($scope -eq 'Machine') { $detail += ' 请联系管理员核对系统变量。' }
+        if ($scope -eq 'Process') { $detail += ' 当前进程继承的值，重启后可能变化。' }
+        Add-Check $name 'warning' $detail
+    }
+    if ($userPath -and $machineClear) {
+        $targets.Add([pscustomobject]@{ source='user'; name='CODEX_CLI_PATH'; value=$userPath; line=0 })
+        $rows.Insert(0, [pscustomobject]@{ name='Codex 启动'; status='warning'; detail='用户变量 CODEX_CLI_PATH 指定了自定义内核。若提示「无法加载组织设置」或启动无响应，可尝试恢复默认内核。' })
+    }
+}
+function Invoke-CliPathRepair($Item) {
+    if ($Item.source -cne 'user' -or $Item.name -cne 'CODEX_CLI_PATH' -or !(Test-CliPathValue $Item.value)) {
+        throw 'invalid CLI target'
+    }
+    $result = [pscustomobject]@{ commented=0; removed=@(); failed=0 }
+    try {
+        if (Get-CliPath 'Machine') { return $result }
+        $current = Get-CliPath 'User'
+        if ($current -isnot [string] -or ![string]::Equals($current, $Item.value, [StringComparison]::Ordinal)) { return $result }
+        Remove-UserVariable 'CODEX_CLI_PATH'
+        if ($null -ne (Get-CliPath 'User')) { throw 'not removed' }
+        $result.removed = @('CODEX_CLI_PATH')
+    } catch { $result.failed = 1 }
+    return $result
 }
 function Test-RepairTarget([string]$Name, [string]$Value) {
     return ($Name -cin @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY') -and
@@ -520,9 +571,9 @@ function Invoke-ProxyRepair([string]$Path, [object[]]$Targets) {
         if ($item.source -ne 'user') { continue }
         try {
             if ((Get-LoopbackStatus (Get-LoopbackPort $item.value) $item.value) -ne 'UNREACHABLE') { continue }
-            if ((Get-UserProxy $item.name) -cne $item.value) { continue }
-            Remove-UserProxy $item.name
-            if ($null -ne (Get-UserProxy $item.name)) { throw 'not removed' }
+            if ((Get-UserVariable $item.name) -cne $item.value) { continue }
+            Remove-UserVariable $item.name
+            if ($null -ne (Get-UserVariable $item.name)) { throw 'not removed' }
             $removed += $item.name
         } catch { $failed++ }
     }
@@ -563,8 +614,13 @@ $scanTimer = [Diagnostics.Stopwatch]::StartNew()
 $homeDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
 $dotEnv = Join-Path $homeDir '.env'
 if ($Repair) {
-    $plan = ConvertFrom-Json -InputObject $env:CODEXBEI_PROXY_REPAIR
-    Invoke-ProxyRepair $dotEnv @($plan) | ConvertTo-Json -Depth 4
+    $parsed = ConvertFrom-Json -InputObject $env:CODEXBEI_DIAGNOSTIC_REPAIR
+    $plan = @($parsed)
+    if ($plan.Count -eq 1 -and $plan[0].name -ceq 'CODEX_CLI_PATH') {
+        Invoke-CliPathRepair $plan[0] | ConvertTo-Json -Depth 4
+    } else {
+        Invoke-ProxyRepair $dotEnv $plan | ConvertTo-Json -Depth 4
+    }
     return
 }
 $hasDotEnvProxy = $false
@@ -620,8 +676,9 @@ try {
 } catch { Add-Check 'HTTPS 测试' 'warning' 'INVALID_URL_OR_PROBE_FAILED' }
 
 if ($targets.Count -and $targets[0].source -ne 'addDotEnv') {
-    $rows.Insert(0, [pscustomobject]@{ name='修复建议'; status='warning'; detail="检测到 $($targets.Count) 项不可达的本机代理配置。需要代理时请先启动代理软件，否则可点击「尝试修复」并确认清单。" })
+    $rows.Insert(0, [pscustomobject]@{ name='修复建议'; status='warning'; detail="检测到 $($targets.Count) 项不可达的本机代理配置。需要代理时请先启动代理软件，否则可核对清单并清除失效代理。" })
 }
+Inspect-CliPath
 $candidates = New-Object 'System.Collections.Generic.List[string]'
 if ($env:LOCALAPPDATA) {
     foreach ($name in @('Codex', 'ChatGPT')) {

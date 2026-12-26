@@ -153,11 +153,17 @@ async function fixture(options = {}) {
       if (cmd === 'plugin:updater|install') { if (window.fixtureUpdateInstallError) throw 'permission'; return null; }
       if (cmd === 'plugin:resources|close') return null;
       if (cmd === 'plugin:process|restart') { if (window.fixtureUpdateRestartError) throw 'restart'; return null; }
-      if (cmd === 'repair_windows_proxy') {
+      if (cmd === 'repair_windows_diagnostic') {
         window.fixtureRepairId = args.repairId;
         if (window.fixtureRepairError) throw '未能确认修复结果。';
-        const adding = window.fixtureRepairTargets?.[0]?.source === 'addDotEnv';
-        window.fixtureRepairTargets = [];
+        window.fixtureRepairKind = args.kind;
+        const isCli = item => item.name === 'CODEX_CLI_PATH';
+        const adding = window.fixtureRepairTargets.some(item => item.source === 'addDotEnv');
+        if (args.kind === 'cliPath') {
+          window.fixtureRepairTargets = window.fixtureRepairTargets.filter(item => !isCli(item));
+          return { commented: 0, removed: ['CODEX_CLI_PATH'], failed: 0 };
+        }
+        window.fixtureRepairTargets = window.fixtureRepairTargets.filter(isCli);
         if (adding) return { commented: 0, removed: [], failed: 0, added: true };
         return { commented: 1, removed: ['HTTPS_PROXY'], failed: 0 };
       }
@@ -1909,7 +1915,7 @@ test('React: Windows proxy repair requires eligible targets and confirmation, th
     await page.setViewportSize({ width: 460, height: 460 });
     await page.screenshot({ path: path.join(output, 'windows-repair-confirm.png') });
     await button('取消').click();
-    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('repair_windows_proxy')), false);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('repair_windows_diagnostic')), false);
     await button('尝试修复').click();
     await page.evaluate(() => { window.fixtureRepairError = true; });
     await button('确认修复').click();
@@ -1923,6 +1929,45 @@ test('React: Windows proxy repair requires eligible targets and confirmation, th
     assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'windows_diagnostics').length), 4);
     assert.equal(await button('尝试修复').count(), 0);
     assert.match(await page.locator('.diagnostic-feedback').innerText(), /已注释 .env.*已清除 1 个用户变量.*重新打开 Codex/);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: Windows CLI path restoration is confirmed separately from proxy repair', async () => {
+  const f = await fixture({ platform: 'windows' }); const { page } = f;
+  try {
+    const button = name => page.getByRole('button', { name, exact: true });
+    await page.setViewportSize({ width: 460, height: 460 });
+    await page.evaluate(() => {
+      window.fixtureRepairTargets = [
+        { source: 'user', name: 'CODEX_CLI_PATH', line: 0, value: 'D:/测试 文件夹/tools/codex-history-compat.exe' },
+        { source: 'addDotEnv', name: 'HTTPS_PROXY', line: 0, value: 'http://127.0.0.1:10808' },
+      ];
+    });
+    await button('设置').click();
+    await button('问题排查').click();
+    await button('开始排查').click();
+    await button('启用代理').click();
+    const list = page.locator('.diagnostic-targets');
+    assert.match(await list.innerText(), /HTTPS_PROXY/);
+    assert.doesNotMatch(await list.innerText(), /CODEX_CLI_PATH/);
+    await button('取消').click();
+    await button('恢复默认内核').click();
+    assert.match(await list.innerText(), /CODEX_CLI_PATH=D:.*codex-history-compat.exe/);
+    assert.doesNotMatch(await list.innerText(), /HTTPS_PROXY/);
+    assert.match(await page.locator('dialog[open]').innerText(), /无法加载组织设置[\s\S]*不会删除会话文件/);
+    await page.screenshot({ path: path.join(output, 'windows-cli-path-confirm.png') });
+    await button('取消').click();
+    assert.equal(await page.evaluate(() => window.fixtureRepairId), undefined);
+    await button('恢复默认内核').click();
+    await button('确认修复').click();
+    await button('再次排查').waitFor();
+    assert.equal(await page.evaluate(() => window.fixtureRepairKind), 'cliPath');
+    assert.equal(await page.evaluate(() => window.fixtureCalls.filter(c => c === 'windows_diagnostics').length), 2);
+    assert.match(await page.locator('.diagnostic-feedback').innerText(), /已清除用户变量 CODEX_CLI_PATH.*重启 Windows/);
+    assert.equal(await button('恢复默认内核').count(), 0);
+    await button('尝试修复').click();
+    assert.match(await list.innerText(), /HTTPS_PROXY/);
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
@@ -1943,7 +1988,7 @@ test('React: Windows verified local proxy needs confirmation before creating Cod
     assert.match(await page.locator('dialog[open]').innerText(), /你信任的代理/);
     await page.screenshot({ path: path.join(output, 'windows-add-proxy-confirm.png') });
     await button('取消').click();
-    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('repair_windows_proxy')), false);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.includes('repair_windows_diagnostic')), false);
     await button('尝试修复').click();
     await button('确认修复').click();
     await button('再次排查').waitFor();

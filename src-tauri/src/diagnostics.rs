@@ -35,7 +35,14 @@ pub struct RepairResult {
     added: bool,
 }
 
-// Only a one-use id crosses back from the webview. Paths, variables and values
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RepairKind {
+    Proxy,
+    CliPath,
+}
+
+// Only the chosen category and a one-use id come from the webview. Paths and values
 // for the repair come from the last native scan.
 #[derive(Default)]
 pub struct PendingRepair(Option<(String, Vec<RepairTarget>)>);
@@ -51,11 +58,15 @@ impl PendingRepair {
         }
     }
 
-    pub fn take(&mut self, id: &str) -> Result<RepairPlan> {
-        if self.0.as_ref().is_some_and(|(pending, _)| pending == id) {
-            return Ok(RepairPlan(self.0.take().unwrap().1));
+    pub fn take(&mut self, id: &str, kind: RepairKind) -> Result<RepairPlan> {
+        let Some((_, mut targets)) = self.0.take_if(|(pending, _)| pending == id) else {
+            return Err("排查结果已失效，请重新排查。".into());
+        };
+        targets.retain(|target| (target.name == "CODEX_CLI_PATH") == (kind == RepairKind::CliPath));
+        if targets.is_empty() {
+            return Err("没有匹配的修复项目，请重新排查。".into());
         }
-        Err("排查结果已失效，请重新排查。".into())
+        Ok(RepairPlan(targets))
     }
 }
 
@@ -158,7 +169,9 @@ async fn invoke_script(action: Action<'_>) -> Result<Vec<u8>> {
         Action::Repair(targets) => {
             let json =
                 serde_json::to_string(targets).map_err(|_| "无法读取修复清单。".to_string())?;
-            command.arg("-Repair").env("CODEXBEI_PROXY_REPAIR", json);
+            command
+                .arg("-Repair")
+                .env("CODEXBEI_DIAGNOSTIC_REPAIR", json);
         }
     }
     let mut child = command
@@ -194,7 +207,7 @@ pub async fn repair(plan: RepairPlan) -> Result<RepairResult> {
     #[cfg(not(windows))]
     {
         let _ = plan.0;
-        Err("代理修复仅支持 Windows。".into())
+        Err("诊断修复仅支持 Windows。".into())
     }
     #[cfg(windows)]
     {
@@ -337,16 +350,44 @@ mod tests {
         let mut pending = PendingRepair::default();
         pending.record(&mut report);
         let id = report.repair_id.unwrap();
-        let plan = pending.take(&id).unwrap();
+        let plan = pending.take(&id, RepairKind::Proxy).unwrap();
         assert_eq!(
             serde_json::to_value(plan.0).unwrap(),
             serde_json::json!([target])
         );
-        assert!(pending.take(&id).is_err());
+        assert!(pending.take(&id, RepairKind::Proxy).is_err());
         let result: RepairResult =
             serde_json::from_str(r#"{"commented":0,"removed":[],"failed":0,"added":true}"#)
                 .unwrap();
         assert!(result.added);
+    }
+
+    #[test]
+    fn mixed_scan_only_repairs_the_confirmed_category_once() {
+        let mut report: Report = serde_json::from_value(serde_json::json!({
+            "schemaVersion":1, "hasDotEnvProxy":false, "checks":[],
+            "repairTargets":[
+                {"source":"user","name":"HTTP_PROXY","value":"127.0.0.1:12450","line":0},
+                {"source":"user","name":"CODEX_CLI_PATH","value":"D:/tools/codex-history-compat.exe","line":0}
+            ]
+        })).unwrap();
+        let mut pending = PendingRepair::default();
+        for (kind, name) in [
+            (RepairKind::CliPath, "CODEX_CLI_PATH"),
+            (RepairKind::Proxy, "HTTP_PROXY"),
+        ] {
+            pending.record(&mut report);
+            let id = report.repair_id.as_deref().unwrap();
+            let plan = pending.take(id, kind).unwrap();
+            assert_eq!(plan.0.len(), 1);
+            assert_eq!(plan.0[0].name, name);
+            assert!(pending.take(id, RepairKind::Proxy).is_err());
+        }
+        report.repair_targets.pop();
+        pending.record(&mut report);
+        assert!(pending
+            .take(report.repair_id.as_deref().unwrap(), RepairKind::CliPath)
+            .is_err());
     }
 
     #[test]
@@ -359,15 +400,18 @@ mod tests {
         pending.record(&mut report);
         let first = report.repair_id.clone().unwrap();
         pending.record(&mut report);
-        assert!(pending.take(&first).is_err());
+        assert!(pending.take(&first, RepairKind::Proxy).is_err());
         let current = report.repair_id.clone().unwrap();
-        assert_eq!(pending.take(&current).unwrap().0.len(), 1);
-        assert!(pending.take(&current).is_err());
+        assert_eq!(
+            pending.take(&current, RepairKind::Proxy).unwrap().0.len(),
+            1
+        );
+        assert!(pending.take(&current, RepairKind::Proxy).is_err());
         pending.record(&mut report);
         let last = report.repair_id.clone().unwrap();
         report.repair_targets.clear();
         pending.record(&mut report);
-        assert!(pending.take(&last).is_err());
+        assert!(pending.take(&last, RepairKind::Proxy).is_err());
     }
 
     #[cfg(windows)]

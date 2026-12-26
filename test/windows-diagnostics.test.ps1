@@ -205,9 +205,60 @@ curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed
     Assert ($calls.Count -eq 2 -and (Row 'IPv6 直连复测').detail -eq 'SKIPPED_TIME_LIMIT' -and (Row 'CF 优选').status -eq 'info') 'Optional probes must respect the native deadline.'
 }
 
+& {
+    # Use only in-memory scopes. No Windows environment or registry writes.
+    $rows = New-Object 'System.Collections.Generic.List[object]'
+    $targets = New-Object 'System.Collections.Generic.List[object]'
+    $values = @{}
+    $launcher = 'D:\测试 文件夹\codex-history-compat.exe'
+    function Get-CliPath([string]$Scope) { return $values[$Scope] }
+    function Remove-UserVariable([string]$Name) {
+        if ($Name -cne 'CODEX_CLI_PATH' -or $values.blocked) { throw 'unexpected removal' }
+        $values.Remove('User')
+    }
+    Inspect-CliPath
+    Assert ($rows.Count -eq 3 -and !$targets.Count -and @($rows | Where-Object { $_.detail -ne 'UNSET' }).Count -eq 0) 'Check all three scopes even when unset.'
+    $values.Process = $launcher
+    Inspect-CliPath
+    Assert (!$targets.Count) 'Never offer process-only cleanup.'
+    $values.User = 'https://fixture-secret@example.invalid/codex.exe'
+    Inspect-CliPath
+    Assert (!$targets.Count -and ($rows.detail -join '') -notmatch 'fixture-secret') 'Unexpected values must stay private.'
+    $values.User = $launcher
+    $values.Machine = 'C:\system\codex.exe'
+    Inspect-CliPath
+    Assert (!$targets.Count) 'A machine override prevents restoration to the default.'
+    $values.Remove('Machine')
+    $rows.Clear()
+    Inspect-CliPath
+    Assert ($targets.Count -eq 1 -and $targets[0].value -ceq $launcher -and $values.User -ceq $launcher) 'Report the exact path without changing it.'
+    Assert ($rows[0].detail -match '无法加载组织设置' -and ($rows.detail -join '') -match '历史记录兼容工具') 'Explain the startup symptom and compatibility launcher.'
+    $item = ($targets[0] | ConvertTo-Json -Compress | ConvertFrom-Json)
+    $values.User = 'D:\tools\codex.exe'
+    $result = Invoke-CliPathRepair $item
+    Assert (!$result.removed.Count -and !$result.failed -and $values.User -ceq 'D:\tools\codex.exe') 'Skip changed paths.'
+    $values.User = $launcher
+    $values.Machine = 'C:\system\codex.exe'
+    $result = Invoke-CliPathRepair $item
+    Assert (!$result.removed.Count -and $values.User -ceq $launcher) 'Recheck the machine scope.'
+    $values.Remove('Machine')
+    $values.blocked = $true
+    $result = Invoke-CliPathRepair $item
+    Assert ($result.failed -eq 1 -and !$result.removed.Count) 'Do not report success after a failed write.'
+    $values.blocked = $false
+    $result = Invoke-CliPathRepair $item
+    Assert ($result.removed.Count -eq 1 -and $result.removed[0] -ceq 'CODEX_CLI_PATH' -and !$values.User -and $values.Process -ceq $launcher) 'Only remove the matching user path.'
+    Assert (!(Invoke-CliPathRepair $item).removed.Count) 'Repeating a repair must not remove another variable.'
+    foreach ($bad in @(@{source='user';name='PATH';value=$launcher},@{source='machine';name='CODEX_CLI_PATH';value=$launcher})) {
+        $rejected = $false
+        try { Invoke-CliPathRepair $bad } catch { $rejected = $true }
+        Assert $rejected 'Reject unauthorized sources and names.'
+    }
+}
+
 $root = Join-Path ([IO.Path]::GetTempPath()) ('codexbei-diagnostic-test-' + [Guid]::NewGuid())
 [void][IO.Directory]::CreateDirectory($root)
-$names = @('CODEX_HOME', 'LOCALAPPDATA', 'CODEXBEI_PROXY_REPAIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY')
+$names = @('CODEX_HOME', 'LOCALAPPDATA', 'CODEXBEI_DIAGNOSTIC_REPAIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY')
 $previous = @{}
 foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 try {
@@ -292,6 +343,7 @@ try {
     $selected = if ($config -match '^[A-Z]:\\') { '\\?\' + $config } else { $config }
     $raw = & $script -BaseUrl 'https://example.invalid/v1' -ConfigPath $selected
     $report = $raw | ConvertFrom-Json
+    Assert (@($report.checks | Where-Object { $_.name -like 'CODEX_CLI_PATH*' }).Count -eq 3) 'The JSON report must contain all CLI launch scopes.'
     Assert ($report.checks.name -notcontains '配置位置') 'Do not warn about the extended spelling of the default configuration.'
     Assert (@($report.checks | Where-Object { $_.name -eq '所选配置文件' -and $_.status -eq 'ok' }).Count -eq 1) 'The selected file must still be detected.'
     $other = Join-Path $root 'work.config.toml'
@@ -306,8 +358,8 @@ try {
 
     # The only real writes below are in this fixture. Never touch HKCU.
     $fakeUser = @{}
-    function Get-UserProxy([string]$Name) { return $fakeUser[$Name] }
-    function Remove-UserProxy([string]$Name) {
+    function Get-UserVariable([string]$Name) { return $fakeUser[$Name] }
+    function Remove-UserVariable([string]$Name) {
         if (![IO.File]::ReadAllText($envPath).StartsWith('# ')) { throw 'wrong order' }
         $fakeUser.Remove($Name)
     }
@@ -358,7 +410,7 @@ try {
         Assert (!$again.commented -and !$again.removed.Count) 'Repeated repair must not double-comment or re-remove.'
         # Exercise the actual JSON entry point with a file-only plan.
         [IO.File]::WriteAllText($envPath, $first)
-        $env:CODEXBEI_PROXY_REPAIR = ConvertTo-Json -InputObject @($fileTargets[0]) -Compress
+        $env:CODEXBEI_DIAGNOSTIC_REPAIR = ConvertTo-Json -InputObject @($fileTargets[0]) -Compress
         $single = & $script -Repair | ConvertFrom-Json
         Assert ($single.commented -eq 1 -and $single.removed.Count -eq 0 -and $single.failed -eq 0) 'The script accepts a single confirmed file target.'
         Assert ((Read-DotEnv $envPath) -ceq "# $first") 'Do not add a BOM or line break.'

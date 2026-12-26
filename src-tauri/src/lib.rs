@@ -164,11 +164,12 @@ async fn windows_diagnostics(
 }
 
 #[tauri::command]
-async fn repair_windows_proxy(
+async fn repair_windows_diagnostic(
     repair_id: String,
+    kind: diagnostics::RepairKind,
     state: State<'_, AppState>,
 ) -> Result<diagnostics::RepairResult> {
-    let plan = lock(&state.pending_repair)?.take(&repair_id)?;
+    let plan = lock(&state.pending_repair)?.take(&repair_id, kind)?;
     diagnostics::repair(plan).await
 }
 
@@ -1155,7 +1156,7 @@ pub fn run() {
             configure_claude_desktop,
             open_wallet,
             windows_diagnostics,
-            repair_windows_proxy
+            repair_windows_diagnostic
         ])
         .run(tauri::generate_context!())
         .expect("CodexBei failed to start");
