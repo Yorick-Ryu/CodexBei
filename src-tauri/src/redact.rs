@@ -73,7 +73,13 @@ fn redact(value: &mut Value, path: &mut Vec<String>, original: &Value, hidden: b
                         original["model_providers"][&path[1]]["base_url"] == s
                             && crate::config::endpoint(s).is_ok()
                     });
-                redact(child, path, original, hidden || (sensitive(key) && !actor));
+                // Only the boolean form of the model discovery setting is safe to show.
+                let discovery = path.len() == 2
+                    && path[0] == "features"
+                    && key == "api_key_model_discovery"
+                    && child.is_boolean();
+                let hide = hidden || (sensitive(key) && !actor && !discovery);
+                redact(child, path, original, hide);
                 path.pop();
             }
         }

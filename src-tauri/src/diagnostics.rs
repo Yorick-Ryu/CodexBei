@@ -376,10 +376,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("config.toml");
         std::fs::write(&config, "model = \"diagnostic-test\"\n").unwrap();
-        let report = tauri::async_runtime::block_on(run("https://api.beiapi.cn/v1", &config))
+        let report = tauri::async_runtime::block_on(run("https://api.beiapi.top/v1", &config))
             .unwrap_or_else(|error| panic!("Native diagnostics failed: {error}"));
         assert_eq!(report.schema_version, 1);
-        assert!(!report.checks.is_empty());
+        for name in ["本机 IPv6", "IPv6 直连复测", "CF 优选", "同 IP 域名对照"] {
+            assert!(
+                report.checks.iter().any(|check| check.name == name),
+                "{name}"
+            );
+        }
         assert!(report.configurations[0].content.contains("diagnostic-test"));
     }
 
@@ -416,6 +421,8 @@ mod tests {
 model = "gpt-5.6-sol"
 model_provider = "custom"
 custom_note = "private-note"
+[features]
+api_key_model_discovery = true
 [model_providers.custom]
 base_url = "https://user:password@example.com/v1?token=private-query"
 experimental_bearer_token = "sk-private-key"
@@ -453,6 +460,10 @@ args = ["private-argument"]
         }
         assert!(result.contains("example.com/v1"));
         assert!(result.contains("supports_websockets = false"));
+        assert!(result.contains("api_key_model_discovery = true"));
+        let invalid_flag =
+            report_config(b"[features]\napi_key_model_discovery = 'fixture-secret'").unwrap();
+        assert!(!invalid_flag.contains("fixture-secret"));
         assert!(report_config(b"secret invalid TOML").is_err());
     }
 }

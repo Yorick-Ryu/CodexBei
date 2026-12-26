@@ -1,7 +1,7 @@
 ﻿# Windows PowerShell 5.1 / PowerShell 7. Read-only unless -Repair is explicitly selected.
 [CmdletBinding()]
 param(
-    [string]$BaseUrl = 'https://api.beiapi.cn/v1',
+    [string]$BaseUrl = 'https://api.beiapi.top/v1',
     [string]$ConfigPath = '',
     [switch]$Repair,
     [switch]$LibraryOnly
@@ -68,8 +68,11 @@ function Invoke-Bounded([string]$File, [string[]]$Arguments, [int]$Seconds = 4) 
             $process.Kill()
             return [pscustomobject]@{ code = -1; text = '' }
         }
-        # Never return stderr: it can include proxy credentials or other private values.
-        return [pscustomobject]@{ code = $process.ExitCode; text = $stdout.GetAwaiter().GetResult() }
+        $result = [pscustomobject]@{ code = $process.ExitCode; text = $stdout.GetAwaiter().GetResult(); diagnostic = '' }
+        if ($result.code -ne 0 -and [IO.Path]::GetFileName($File) -eq 'curl.exe') {
+            $result.diagnostic = Get-CurlDiagnostic $stderr.GetAwaiter().GetResult()
+        }
+        return $result
     } catch { return [pscustomobject]@{ code = -1; text = '' } }
     finally { $process.Dispose() }
 }
@@ -138,16 +141,87 @@ function Get-ProbeStage([int]$Code, [string[]]$Parts) {
         default { return 'UNKNOWN' }
     }
 }
+function Get-CurlDiagnostic([string]$Stderr) {
+    # Keep curl's own trace and error text, never the HTTP headers, payload or proxy environment dump.
+    $lines = foreach ($line in ($Stderr -split '\r?\n')) {
+        if ($line -notmatch '^(\* |curl: )' -or $line -match '^\* (Uses proxy env variable|(?:Proxy|Server) auth using)\b') { continue }
+        $safe = Get-ProxyDisplay $line
+        $safe = $safe -replace '(?i)\b(authorization|cookie|x-api-key|api[_-]?key|access_token|token|password|passwd|secret)\s*[:=]\s*.*$', '$1=REDACTED'
+        $safe = $safe -replace '(?i)\b(Bearer|Basic)\s+\S+', '$1 REDACTED'
+        $safe = $safe -replace '(?i)(?<![\w/])[^@\s/:]+:[^@\s/]+@', 'REDACTED@'
+        $safe
+    }
+    $text = $lines -join ([Environment]::NewLine + '  ')
+    # Keep the error at the end even when verbose output is large.
+    if ($text.Length -gt 3072) { return '[…] ' + $text.Substring($text.Length - 3072) }
+    return $text
+}
+function Get-CurlFailure([string]$Diagnostic) {
+    switch -Regex ($Diagnostic) {
+        'SEC_E_ALGORITHM_MISMATCH|0x80090331\b' { return 'SEC_E_ALGORITHM_MISMATCH' }
+        'SEC_E_UNTRUSTED_ROOT|0x80090325\b|CERT_E_UNTRUSTEDROOT|0x800B0109\b' { return 'UNTRUSTED_ROOT' }
+        'CRYPT_E_NO_REVOCATION_CHECK|0x80092012\b' { return 'CRYPT_E_NO_REVOCATION_CHECK' }
+        'CRYPT_E_REVOCATION_OFFLINE|0x80092013\b' { return 'CRYPT_E_REVOCATION_OFFLINE' }
+        'WSAECONNRESET|connection (was )?reset|远程主机强迫关闭了一个现有的连接|(?:errno|error|错误)[:= ]+10054\b' { return 'CONNECTION_RESET' }
+        'failed to receive handshake' { return 'HANDSHAKE_RECEIVE_FAILED' }
+    }
+}
+function Get-CurlAdvice([string]$Failure) {
+    switch ($Failure) {
+        'SEC_E_ALGORITHM_MISMATCH' { return 'TLS 协商没有共同算法。请核对 Windows TLS 策略、系统更新及服务端支持的协议和套件。' }
+        'UNTRUSTED_ROOT' { return '证书链的根证书不受信任。请核对证书颁发者、系统信任库及企业 HTTPS 检查设置。' }
+        { $_ -in @('CRYPT_E_NO_REVOCATION_CHECK','CRYPT_E_REVOCATION_OFFLINE') } {
+            return '无法完成证书吊销检查。请检查证书链及吊销查询服务的网络可达性，换网络复测。'
+        }
+        'CONNECTION_RESET' { return '连接被重置。请换手机热点对比，并检查本机网络软件及服务端日志。仅凭重置无法判断来源。' }
+        'HANDSHAKE_RECEIVE_FAILED' { return '未能收到完整的 TLS 握手响应。请换网络复测，核对服务端 TLS 日志。' }
+    }
+}
+function Test-IPv6Address([Net.IPAddress]$Address) {
+    return ($Address.AddressFamily -eq 'InterNetworkV6' -and !$Address.IsIPv4MappedToIPv6)
+}
+function Get-LocalIPv6Status {
+    try {
+        if (![Net.Sockets.Socket]::OSSupportsIPv6) { return '系统未启用 IPv6。' }
+        foreach ($adapter in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($adapter.OperationalStatus -ne 'Up' -or $adapter.NetworkInterfaceType -eq 'Loopback') { continue }
+            foreach ($entry in $adapter.GetIPProperties().UnicastAddresses) {
+                # Count global unicast candidates (2000::/3), never log local addresses or adapter names.
+                if ((Test-IPv6Address $entry.Address) -and ($entry.Address.GetAddressBytes()[0] -band 0xe0) -eq 0x20) {
+                    return '检测到全局 IPv6 地址，实际连通性见直连测试。'
+                }
+            }
+        }
+        return '未检测到全局 IPv6 地址。可检查路由器或换手机热点对比。'
+    } catch { return '无法读取网卡 IPv6 状态。' }
+}
+function Resolve-EndpointAddresses([string]$Hostname) {
+    $lookup = [Net.Dns]::GetHostAddressesAsync($Hostname)
+    if (!$lookup.Wait(2000)) { throw 'timeout' }
+    return $lookup.Result
+}
 function Invoke-HttpsCheck([string]$Name, [string]$Target, [string[]]$Options, [int]$ConnectSeconds = 4) {
     $curl = Join-Path $env:SystemRoot 'System32/curl.exe'
-    $arguments = @('-q', '--connect-timeout', "$ConnectSeconds", '--max-time', "$($ConnectSeconds + 2)", '-sS', '-o', 'NUL', '-w', '%{http_code}|%{remote_ip}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_starttransfer}|%{time_total}')
+    $arguments = @('-q', '--globoff', '-v', '--connect-timeout', "$ConnectSeconds", '--max-time', "$($ConnectSeconds + 2)", '-sS', '-o', 'NUL', '-w', '%{http_code}|%{remote_ip}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_starttransfer}|%{time_total}')
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $probe = Invoke-Bounded $curl ($arguments + $Options + @($Target)) ($ConnectSeconds + 4)
     $parts = $probe.text.Trim() -split '\|'
     $stage = Get-ProbeStage $probe.code $parts
+    $note = ''
+    if ($stage -eq 'HTTP' -and $Options -contains '-6') {
+        # A tunnel may return an IPv4-mapped peer even when curl was passed -6.
+        $peer = $null
+        if (![Net.IPAddress]::TryParse($parts[1], [ref]$peer) -or !(Test-IPv6Address $peer)) {
+            $stage = 'IPV6_UNVERIFIED'
+            $note = '，无法确认 IPv6 连接，请检查代理或虚拟网卡。'
+        }
+    }
     $status = if ($stage -eq 'HTTP' -and $parts[0] -match '^[23]\d\d$|^401$') { 'ok' } else { 'warning' }
-    Add-Check $Name $status ("GET $Target; auth=NONE; " + (Format-HttpResult $probe.text $probe.code $timer.ElapsedMilliseconds) + "; stage=$stage")
-    return [pscustomobject]@{ stage=$stage; http=$parts[0]; ok=($status -eq 'ok') }
+    $failure = Get-CurlFailure $probe.diagnostic
+    if ($failure) { $note += "; error=$failure" }
+    Add-Check $Name $status ("GET $Target; auth=NONE; " + (Format-HttpResult $probe.text $probe.code $timer.ElapsedMilliseconds) + "; stage=$stage$note")
+    if ($probe.diagnostic) { Add-Check "$Name · curl 详情" 'info' $probe.diagnostic }
+    return [pscustomobject]@{ stage=$stage; http=$parts[0]; ok=($status -eq 'ok'); failure=$failure; ip=$parts[1] }
 }
 function Test-HttpResponse($Probe) {
     # A transfer can time out after curl has received the HTTP status.
@@ -169,12 +243,14 @@ function Get-NetworkAdvice($Direct, $Default, $V4, $V6) {
     if ($V4.ok -and $null -ne $V6 -and !(Test-HttpResponse $V6)) { return 'IPv4 复测可达，IPv6 复测失败。请切换到手机热点对比两条线路。' }
     if ($V6.ok -and $null -ne $V4 -and !(Test-HttpResponse $V4)) { return 'IPv6 复测可达，IPv4 复测失败。请切换到手机热点对比两条线路。' }
     if ((Test-HttpResponse $V4) -or (Test-HttpResponse $V6)) { return '初次直连失败，分协议复测已收到 HTTP 响应。请核对下方状态码并再次排查。' }
+    $specific = Get-CurlAdvice $Direct.failure
+    if ($specific) { return "直连失败（$($Direct.stage)）。$specific" }
     switch ($Direct.stage) {
         'DNS' { return '直连无法解析接口域名。请确认地址拼写，并切换到手机热点重新排查。' }
         'TCP_TIMEOUT' { return '直连已完成域名解析，TCP 建连超时。请切换到手机热点再次排查，对比解析地址和连接结果。' }
         'TCP' { return '直连无法建立 TCP 连接。请核对接口地址和端口，并切换到手机热点再次排查。' }
         'CERTIFICATE' { return '直连证书校验失败。请检查系统时间、接口域名和证书信任设置。' }
-        { $_ -in @('TLS','TLS_TIMEOUT') } { return '直连 TCP 已建立，TLS 握手未完成。请对比其他网络，并检查系统时间和 HTTPS 代理。' }
+        { $_ -in @('TLS','TLS_TIMEOUT') } { return '直连 TLS 握手未完成。请对比其他网络，并检查系统时间和 HTTPS 代理。' }
         'FIRST_BYTE_TIMEOUT' { return '直连 TLS 握手已完成，等待响应首字节超时。请稍后重试并核对服务状态。' }
         'TRANSFER_TIMEOUT' { return '直连已收到数据，但传输超时。请切换网络复测并核对服务状态。' }
         default { return '未能确定直连失败阶段。请检查下方 curl 退出码，切换到手机热点再次排查。' }
@@ -251,41 +327,115 @@ function Add-CodexProxy([string]$Path, $Item) {
     } finally { $stream.Dispose() }
     return $true
 }
+function Invoke-RouteCheck([string]$Name, [string]$Target, [string[]]$Options, [int]$Seconds) {
+    # Invoke-Bounded allows four extra seconds. Reserve time for the kernel check and JSON.
+    $available = 41 - [Math]::Ceiling($scanTimer.Elapsed.TotalSeconds)
+    if ($available -lt 2) {
+        Add-Check $Name 'info' 'SKIPPED_TIME_LIMIT'
+        return
+    }
+    $budget = [Math]::Min($Seconds, [int]$available)
+    return Invoke-HttpsCheck $Name $Target (@('--noproxy','*') + $Options) $budget
+}
+function Invoke-DomainComparison([string]$OtherHost, [string]$IP, $Primary) {
+    $name = '同 IP 域名对照'
+    if (!$IP -or !$Primary) {
+        Add-Check $name 'info' '没有可比较的 IPv4 直连结果，已跳过。'
+        return
+    }
+    if ($scanTimer.Elapsed.TotalSeconds -ge 37) {
+        Add-Check $name 'info' 'SKIPPED_TIME_LIMIT'
+        return
+    }
+    try {
+        $other = @(Resolve-EndpointAddresses $OtherHost)
+        if (!$other.Count) { throw 'empty' }
+    } catch {
+        Add-Check $name 'info' "$OtherHost 解析失败或超时，已跳过。"
+        return
+    }
+    if ($other.IPAddressToString -notcontains $IP -or ($Primary.ip -and $Primary.ip -ne $IP)) {
+        Add-Check $name 'info' "$OtherHost 与当前线路未确认使用同一 IPv4，已跳过。"
+        return
+    }
+    # Keep the URL hostname for SNI and certificate validation, pin only the destination address.
+    $peer = Invoke-RouteCheck $name "https://$OtherHost/v1/models" @('-4','--resolve',"${OtherHost}:443:$IP") 4
+    if (!$peer) { return }
+    if ($peer.ip -and $peer.ip -ne $IP) { return ' 实际连接 IP 不一致，请检查代理或虚拟网卡。' }
+    if (!(Test-HttpResponse $Primary) -and (Test-HttpResponse $peer)) {
+        return " 同一 IPv4（$IP）下 $OtherHost 收到 HTTP 响应，当前域名未收到。请复测并检查域名对应的证书、服务端配置和网络策略。"
+    }
+    if (!(Test-HttpResponse $Primary) -and !(Test-HttpResponse $peer)) {
+        return " 同一 IPv4（$IP）下两个域名均未收到 HTTP 响应，请对比其他网络和 CF 优选。"
+    }
+}
 function Invoke-NetworkChecks([Uri]$Uri, [string]$Path) {
     $target = $Uri.AbsoluteUri.TrimEnd('/') + '/models'
+    $cfTarget = 'https://api-cf.beiapi.top/v1/models'
     $direct = Invoke-HttpsCheck '直连 HTTPS' $target @('--noproxy', '*')
     $default = Invoke-HttpsCheck 'curl 默认连接' $target @()
-    $v4 = $v6 = $null
-    if ($direct.stage -in @('DNS','TCP','TIMEOUT','TCP_TIMEOUT','TLS','TLS_TIMEOUT','FIRST_BYTE_TIMEOUT','TRANSFER_TIMEOUT') -and $scanTimer.Elapsed.TotalSeconds -lt 32) {
-        $addresses = @()
-        try {
-            $lookup = [Net.Dns]::GetHostAddressesAsync($Uri.DnsSafeHost)
-            if (!$lookup.Wait(2000)) { throw 'timeout' }
-            $addresses = @($lookup.Result)
-            if (!$addresses.Count) { throw 'empty' }
-            $display = @($addresses | Select-Object -First 8)
-            Add-Check 'DNS 复测' 'info' "$($Uri.DnsSafeHost) -> $($display.IPAddressToString -join ', ')"
-        } catch { Add-Check 'DNS 复测' 'warning' 'LOOKUP_FAILED_OR_TIMEOUT' }
-        if ($addresses.Count) {
-            if ($direct.stage -in @('TCP','TCP_TIMEOUT','TIMEOUT')) {
-                $tcp = Test-EndpointTcp $addresses[0] $Uri.Port
-                $tcpStatus = if ($tcp -eq 'CONNECTED') { 'ok' } else { 'warning' }
-                Add-Check 'TCP 复测' $tcpStatus "ip=$($addresses[0]); port=$($Uri.Port); tcp=$tcp"
-            }
-            # Leave time for version checks and JSON output under the native 55 s limit.
-            if ($addresses.AddressFamily -contains 'InterNetwork' -and $scanTimer.Elapsed.TotalSeconds -lt 32) {
-                $v4 = Invoke-HttpsCheck 'IPv4 直连复测' $target @('--noproxy','*','-4') 8
-            }
-            if ($addresses.AddressFamily -contains 'InterNetworkV6' -and $scanTimer.Elapsed.TotalSeconds -lt 35) {
-                $v6 = Invoke-HttpsCheck 'IPv6 直连复测' $target @('--noproxy','*','-6') 6
-            }
-        }
+    $v4 = $v6 = $cf = $pinned = $null
+    Add-Check '本机 IPv6' 'info' (Get-LocalIPv6Status)
+    $addresses = @()
+    try {
+        $addresses = @(Resolve-EndpointAddresses $Uri.DnsSafeHost)
+        if (!$addresses.Count) { throw 'empty' }
+        $display = @($addresses | Select-Object -First 8)
+        Add-Check 'DNS 复测' 'info' "$($Uri.DnsSafeHost) -> $($display.IPAddressToString -join ', ')"
+    } catch { Add-Check 'DNS 复测' 'warning' 'LOOKUP_FAILED_OR_TIMEOUT' }
+    if ($addresses.Count -and $direct.stage -in @('TCP','TCP_TIMEOUT','TIMEOUT') -and $scanTimer.Elapsed.TotalSeconds -lt 32) {
+        $tcp = Test-EndpointTcp $addresses[0] $Uri.Port
+        $tcpStatus = if ($tcp -eq 'CONNECTED') { 'ok' } else { 'warning' }
+        Add-Check 'TCP 复测' $tcpStatus "ip=$($addresses[0]); port=$($Uri.Port); tcp=$tcp"
     }
+
+    # Compare the preset routes even on a healthy primary. Keep private/custom endpoints self-contained.
+    if ($target -ceq $cfTarget) {
+        $cf = $direct
+        $cfStatus = if ($cf.ok) { 'ok' } else { 'warning' }
+        Add-Check 'CF 优选' $cfStatus "当前地址即 CF 优选，见直连 HTTPS。$(Get-HttpFinding $cf.http); stage=$($cf.stage)"
+    } elseif ($Uri.DnsSafeHost -in @('api.beiapi.top','api-cf.beiapi.top','api.novapi.cn','api.dianapi.cn')) {
+        $cf = Invoke-RouteCheck 'CF 优选' $cfTarget @() 4
+    }
+
+    $otherHost = switch -Exact ($target) {
+        'https://api.beiapi.top/v1/models' { 'api.novapi.cn' }
+        'https://api.novapi.cn/v1/models' { 'api.beiapi.top' }
+        'https://api.dianapi.cn/v1/models' { 'api.beiapi.top' }
+    }
+    $hasV6 = @($addresses | Where-Object { Test-IPv6Address $_ }).Count -gt 0
+    if ($addresses.AddressFamily -contains 'InterNetwork' -and (!$direct.ok -or $Uri.HostNameType -ne 'IPv4')) {
+        $v4Options = @('-4')
+        if ($otherHost) {
+            $pinned = ($addresses | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | Select-Object -First 1).IPAddressToString
+            $v4Options += @('--resolve', "$($Uri.DnsSafeHost):443:$pinned")
+        }
+        $v4 = Invoke-RouteCheck 'IPv4 直连复测' $target $v4Options 8
+    }
+    if ($hasV6) {
+        $v6 = Invoke-RouteCheck 'IPv6 直连复测' $target @('-6') 6
+    } elseif (!$addresses.Count) {
+        Add-Check 'IPv6 直连复测' 'info' '系统解析失败或超时，无法判断 IPv6 可用性。'
+    } elseif ($Uri.HostNameType -eq 'IPv4') {
+        Add-Check 'IPv6 直连复测' 'info' '当前接口使用 IPv4 地址，已跳过 IPv6。'
+    } else {
+        Add-Check 'IPv6 直连复测' 'info' '系统解析未返回可用的 IPv6 地址（AAAA），已跳过。'
+    }
+
     $advice = Get-NetworkAdvice $direct $default $v4 $v6
     $status = if ($direct.ok -and $default.ok) { 'ok' } else { 'warning' }
     if ($Path -and (Test-ProxyCandidate $direct $default $v4 $v6) -and $scanTimer.Elapsed.TotalSeconds -lt 37) {
         $proxyAdvice = Get-LocalProxyAdvice $target $Path
         if ($proxyAdvice) { $advice = $proxyAdvice }
+    }
+    if (($direct.ok -or $default.ok) -and $v4 -and $v6 -and ($v4.ok -ne $v6.ok)) {
+        $advice += if ($v4.ok) { ' IPv4 复测可达，IPv6 未通过。' } else { ' IPv6 复测可达，IPv4 未通过。' }
+    }
+    if ($otherHost) { $advice += Invoke-DomainComparison $otherHost $pinned $v4 }
+    if ($Uri.DnsSafeHost -eq 'api.beiapi.top' -and !$direct.ok -and !$default.ok -and
+        !(Test-HttpResponse $direct) -and !(Test-HttpResponse $default) -and
+        $cf.ok -and $cf.http -in @('200','401')) {
+        $advice += ' CF 优选可达，可在「API 地址」选择 https://api-cf.beiapi.top/v1 后重新配置。'
     }
     $rows.Insert(0, [pscustomobject]@{ name='网络判断'; status=$status; detail=$advice })
 }

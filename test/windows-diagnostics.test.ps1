@@ -38,6 +38,42 @@ Assert ((Get-ProbeStage 28 ('200||0.1|0.2|0.3|0.4|4' -split '\|')) -eq 'TRANSFER
 Assert ((Get-ProbeStage 60 @('000')) -eq 'CERTIFICATE') 'Do not misdiagnose invalid certificates.'
 Assert ((Get-ProbeStage 6 @('000')) -eq 'DNS') 'Identify lookup failure.'
 & {
+    $trace = @'
+* Uses proxy env variable HTTPS_PROXY == 'http://user:fixture-pw@private.invalid:7890'
+*   Trying 192.0.2.42:443...
+* Connected to api.beiapi.top (192.0.2.42) port 443
+* Proxy http://user:fixture-pw@proxy.example:8080
+* Authorization: Bearer fixture-token
+* Certificate error for https://host.example/?api_key=fixture-key
+* Bearer fixture-bearer
+* Unexpected diagnostic sk-fixture-secret
+> GET /v1/models HTTP/1.1
+> Proxy-Authorization: Basic fixture-auth
+< Set-Cookie: fixture-cookie
+* schannel: next InitializeSecurityContext failed: SEC_E_UNTRUSTED_ROOT (0x80090325) - 证书链不受信任
+curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed
+'@
+    $detail = Get-CurlDiagnostic $trace
+    Assert ($detail -notmatch 'fixture-|private\.invalid|Set-Cookie|GET /v1') 'Do not copy credentials, HTTP headers or the proxy environment into a curl report.'
+    Assert ($detail -match '192\.0\.2\.42:443' -and $detail -match 'proxy\.example:8080' -and $detail -match 'api\.beiapi\.top' -and $detail -match '0x80090325.*证书链不受信任') 'Keep addresses, ports and native error text.'
+    Assert ((Get-CurlFailure $detail) -eq 'UNTRUSTED_ROOT') 'A specific Schannel error takes precedence over the final generic message.'
+    Assert ((Get-CurlFailure 'Connection was reset; failed to receive handshake') -eq 'CONNECTION_RESET') 'Preserve explicit reset evidence.'
+    Assert ((Get-CurlFailure 'schannel: failed to receive handshake') -eq 'HANDSHAKE_RECEIVE_FAILED') 'A failed handshake alone is not proof of a reset.'
+    Assert (!(Get-CurlFailure 'curl: (35) SSL connect error')) 'Do not guess the cause of a generic TLS failure.'
+    foreach ($case in @(
+        @('0x80090331','SEC_E_ALGORITHM_MISMATCH'),
+        @('SEC_E_UNTRUSTED_ROOT','UNTRUSTED_ROOT'),
+        @('0x80092012','CRYPT_E_NO_REVOCATION_CHECK'),
+        @('CRYPT_E_REVOCATION_OFFLINE','CRYPT_E_REVOCATION_OFFLINE'),
+        @('Recv failure: Connection reset by peer','CONNECTION_RESET')
+    )) {
+        $reason = Get-CurlFailure $case[0]
+        Assert ($reason -eq $case[1] -and (Get-CurlAdvice $reason)) "Provide advice for $($case[0])."
+    }
+    $long = Get-CurlDiagnostic ('* ' + ('x' * 5000) + [Environment]::NewLine + 'curl: (35) final message')
+    Assert ($long.Length -lt 3100 -and $long.EndsWith('final message')) 'Retain the last error in a bounded report.'
+}
+& {
     # Simulate the complete scan without using a public endpoint or a real proxy.
     $rows = New-Object 'System.Collections.Generic.List[object]'
     $targets = New-Object 'System.Collections.Generic.List[object]'
@@ -70,6 +106,103 @@ Assert ((Get-ProbeStage 6 @('000')) -eq 'DNS') 'Identify lookup failure.'
     $calls.Clear()
     Invoke-NetworkChecks ([Uri]'https://127.0.0.1:8443/v1')
     Assert ($calls.Count -eq 2 -and $rows[0].detail -match '401' -and $rows[0].status -eq 'ok') 'No extra traffic for reachable unauthenticated endpoints.'
+}
+
+& {
+    $rows = New-Object 'System.Collections.Generic.List[object]'
+    $targets = New-Object 'System.Collections.Generic.List[object]'
+    $calls = New-Object 'System.Collections.Generic.List[object]'
+    $scanTimer = [Diagnostics.Stopwatch]::StartNew()
+    $primary = [Uri]'https://api.beiapi.top/v1'
+    $cf = 'https://api-cf.beiapi.top/v1/models'
+    $ipv4 = '192.0.2.42'
+    $ipv6 = '2001:db8::42'
+    $dual = @([Net.IPAddress]$ipv4, [Net.IPAddress]$ipv6)
+    $resolved = $dual
+    $otherAddress = [Net.IPAddress]$ipv4
+    $v6Peer = $ipv6
+    $failMain = $failCf = $failV4 = $false
+    function Resolve-EndpointAddresses($Hostname) {
+        if ($Hostname -eq 'api.novapi.cn') { return $otherAddress }
+        if (!$resolved) { throw 'fixture lookup timeout' }
+        return $resolved
+    }
+    function Invoke-Bounded($File, $Arguments, $Seconds) {
+        $calls.Add($Arguments)
+        $isCf = $Arguments[-1] -eq 'https://api-cf.beiapi.top/v1/models'
+        $isControl = $Arguments[-1] -eq 'https://api.novapi.cn/v1/models'
+        Assert ($Arguments -contains '-v' -and $Arguments -notcontains '-I') 'Use verbose GET like the actual diagnostics request.'
+        Assert ($Arguments[0] -eq '-q' -and $Arguments -notcontains '-k' -and $Arguments -notcontains '-H') 'No curl config, credentials or insecure TLS.'
+        if ($Arguments -contains '-6' -or $Arguments -contains '-4') {
+            Assert ($Arguments -contains '--noproxy' -and $Arguments -contains '*') 'Family probes must bypass explicit proxies.'
+        }
+        if ($isCf -and $failCf) {
+            return [pscustomobject]@{code=28; text='000||0.01|0|0|0|4.01'}
+        }
+        if (!$isControl -and ((!$isCf -and $failMain) -or ($failV4 -and $Arguments -contains '-4'))) {
+            return [pscustomobject]@{code=35; text='000||0.01|0.20|0|0.21|0.21'; diagnostic='curl: (35) Recv failure: Connection was reset'}
+        }
+        $peer = if ($Arguments -contains '-6') { $v6Peer } else { $ipv4 }
+        return [pscustomobject]@{code=0; text="401|$peer|0.01|0.02|0.03|0.04|0.05"}
+    }
+    function Scan([Uri]$Url) {
+        $rows.Clear()
+        $calls.Clear()
+        Invoke-NetworkChecks $Url
+        Assert (!$targets.Count) 'Route checks must not offer a repair.'
+    }
+    function Row([string]$Name) {
+        $result = @($rows | Where-Object { $_.name -eq $Name })
+        Assert ($result.Count -eq 1) "Expected one $Name row."
+        return $result[0]
+    }
+    Scan $primary
+    Assert ($calls.Count -eq 6 -and (Row '本机 IPv6').status -eq 'info') 'Always compare both families and CF for a healthy dual-stack endpoint.'
+    $pinned = @($calls | Where-Object { $_ -contains '--resolve' })
+    Assert ($pinned.Count -eq 2 -and $pinned[0] -contains 'api.beiapi.top:443:192.0.2.42' -and $pinned[1] -contains 'api.novapi.cn:443:192.0.2.42') 'Pin both IPv4 requests to a shared address with separate hostnames.'
+    Assert ((Row '同 IP 域名对照').status -eq 'ok' -and $pinned[1][-1] -eq 'https://api.novapi.cn/v1/models') 'Use the fixed public path and validate the control hostname.'
+    Assert ((Row 'IPv4 直连复测').status -eq 'ok' -and (Row 'IPv6 直连复测').status -eq 'ok') 'Both HTTPS probes reached the endpoint.'
+    Assert ((Row 'CF 优选').detail -match 'api-cf\.beiapi\.top/v1/models; auth=NONE; HTTP 401.*total=0.05s') 'Report CF separately with timings.'
+    $cfCalls = @($calls | Where-Object { $_[-1] -eq $cf })
+    Assert ($cfCalls.Count -eq 1 -and $cfCalls[0] -contains '--noproxy') 'One separate direct request to the fixed CF endpoint.'
+    $failV4 = $true
+    Scan $primary
+    Assert ($rows[0].detail -match 'IPv6 复测可达，IPv4 未通过') 'Surface a failed family even when automatic negotiation succeeds.'
+    $failV4 = $false
+    $v6Peer = '::ffff:198.18.0.12'
+    Scan $primary
+    Assert ((Row 'IPv6 直连复测').status -eq 'warning' -and (Row 'IPv6 直连复测').detail -match 'IPV6_UNVERIFIED') 'Mapped IPv4 is not proof of IPv6 connectivity.'
+    $v6Peer = $ipv6
+    $failMain = $true
+    Scan $primary
+    Assert ($rows[0].status -eq 'warning' -and $rows[0].detail -match 'TLS.*CF 优选可达') 'Keep the TLS diagnosis and suggest the reachable fallback.'
+    Assert ($rows[0].detail -match '连接被重置.*同一 IPv4.*api.novapi.cn 收到 HTTP' -and (Row '直连 HTTPS').detail -match 'stage=TLS; error=CONNECTION_RESET') 'Distinguish a reset from a diagnosis of interference.'
+    Assert ((Row '直连 HTTPS · curl 详情').detail -eq 'curl: (35) Recv failure: Connection was reset') 'Preserve the curl error in the copied report.'
+    $otherAddress = [Net.IPAddress]'192.0.2.99'
+    Scan $primary
+    Assert ((Row '同 IP 域名对照').status -eq 'info' -and $calls.Count -eq 5 -and $rows[0].detail -notmatch '同一 IPv4') 'Different addresses cannot be used as a same-IP comparison.'
+    $otherAddress = [Net.IPAddress]$ipv4
+    $failCf = $true
+    Scan $primary
+    Assert ((Row 'CF 优选').detail -match 'stage=TCP_TIMEOUT' -and $rows[0].detail -notmatch 'CF 优选可达') 'Never recommend a timed-out fallback.'
+    $failMain = $false
+    Scan $primary
+    Assert ($rows[0].status -eq 'ok' -and (Row 'CF 优选').status -eq 'warning') 'A failed fallback cannot invalidate the primary.'
+    $failCf = $false
+    $resolved = @([Net.IPAddress]$ipv4, [Net.IPAddress]'::ffff:192.0.2.42')
+    Scan $primary
+    Assert ((Row 'IPv6 直连复测').detail -match 'AAAA' -and $calls.Count -eq 5) 'Skip IPv6 when DNS only offers IPv4 or mapped peers.'
+    $resolved = @()
+    Scan $primary
+    Assert ((Row 'IPv6 直连复测').detail -match '解析失败' -and (Row 'CF 优选').status -eq 'ok') 'Lookup failure is distinct from a missing AAAA record.'
+    $resolved = $dual
+    Scan ([Uri]'https://api-cf.beiapi.top/v1/')
+    Assert ($calls.Count -eq 4 -and (Row 'CF 优选').detail -match '见直连') 'Do not repeat the current CF probe.'
+    Scan ([Uri]'https://api.beiapi.top.example.invalid/private')
+    Assert ($rows.name -notcontains 'CF 优选' -and $calls.Count -eq 4) 'A custom endpoint should never contact the public fallback.'
+    $scanTimer = [pscustomobject]@{Elapsed=[TimeSpan]::FromSeconds(40)}
+    Scan $primary
+    Assert ($calls.Count -eq 2 -and (Row 'IPv6 直连复测').detail -eq 'SKIPPED_TIME_LIMIT' -and (Row 'CF 优选').status -eq 'info') 'Optional probes must respect the native deadline.'
 }
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ('codexbei-diagnostic-test-' + [Guid]::NewGuid())
