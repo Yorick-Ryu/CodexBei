@@ -5,6 +5,8 @@ mod claude_desktop_installation;
 mod config;
 mod diagnostics;
 mod editor;
+#[cfg(target_os = "macos")]
+mod macos_menu;
 mod matching;
 mod network;
 mod official_auth;
@@ -1046,7 +1048,11 @@ fn data_paths() -> Result<(PathBuf, PathBuf, bool)> {
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(macos_menu::build);
+
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
