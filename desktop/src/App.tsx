@@ -185,11 +185,14 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
     }
   };
   const [versionOpen, setVersionOpen] = useState(false);
+  const [detectingRuntime, setDetectingRuntime] = useState(false);
+  const [runtimeMessage, setRuntimeMessage] = useState("");
   const [versionPending, setVersionPending] = useState(false);
   const [versionDraft, setVersionDraft] = useState<Matching | null>(null);
   const versionOpenRef = useRef(false);
   versionOpenRef.current = versionOpen;
   const acceptVersionMatch = useCallback((data: Matching) => {
+    setRuntimeMessage("");
     if (versionOpenRef.current) setVersionDraft(data);
     else setMatching(data);
   }, []);
@@ -511,7 +514,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
     return () => {
       active = false;
     };
-  }, [baseUrl, model, speed, keep, selectedChannel, matching?.template?.digest, inspection?.modelChannel, inspection?.hasKey, inspection?.supportsWebsockets, inspection?.file, mapping, api]);
+  }, [baseUrl, model, speed, keep, selectedChannel, matching?.modelClientVersion, matching?.template?.digest, inspection?.modelChannel, inspection?.hasKey, inspection?.supportsWebsockets, inspection?.file, mapping, api]);
   useEffect(() => {
     if (!waitingForChatgptInstall) return;
     let active = true;
@@ -624,8 +627,37 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
     : matching?.selection.mode === "installed" ? matching.installations.find(item => matching.selection.mode === "installed" && item.id === matching.selection.id)
     : matching?.installations.find(item => item.kind === "cli" && !!item.runtimeVersion)
       ?? matching?.installations.find(item => !!item.runtimeVersion)
+      ?? matching?.installations.find(item => item.kind === "desktop")
       ?? matching?.installations[0];
   const selectedVersionLabel = selectedVersion ? installationLabel(selectedVersion) : "未检测到已安装版本";
+  const kernelVersionMissing = !isClaude
+    && selectedVersion?.kind === "desktop"
+    && !selectedVersion.runtimeVersion;
+  const retryRuntime = () => void run(async () => {
+    setDetectingRuntime(true);
+    setRuntimeMessage("");
+    try {
+      const result = await api.check(null, true);
+      acceptVersionMatch(result);
+      setVersionPending(false);
+      if (result.installations.some(item => item.kind === "desktop" && !item.runtimeVersion)) {
+        setRuntimeMessage("仍未读到桌面版内核版本，请保持 ChatGPT 打开后再试。");
+      } else if (result.modelClientVersion && result.installations.some(item => item.kind === "desktop") && !expanded && !versionOpenRef.current) {
+        setStatusSuccess(true);
+        setStatus(`已检测到内核 ${result.modelClientVersion}`);
+        setSuccessNoticeId(value => value + 1);
+      }
+    } catch (error) {
+      setRuntimeMessage(errorText(error));
+    } finally {
+      setDetectingRuntime(false);
+    }
+  });
+  const retryButton = (
+    <button type="button" className="text-button" disabled={busy || versionPending} onClick={retryRuntime}>
+      {detectingRuntime ? "正在检测…" : "重新检测"}
+    </button>
+  );
   const hasCli = !!matching?.installations.some(item => item.kind === "cli");
   const hasDesktop = !!matching?.installations.some(item => item.kind === "desktop");
   const canRestartChatgpt = !isClaude && hasDesktop;
@@ -634,8 +666,10 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
   const needsVersionNotice = !!(matching?.needsSelection || (versionPending && !versionOpen));
   const missingClaude = isClaude && !!matching && !matching.installations.length;
   const showInstallHint = page === "config" && (missingClaude ? !claudeInstallHintDismissed : missingDesktop && hasCli && !installHintDismissed) && !footerStatus && !installerError && !needsVersionNotice;
-  const showNotice = !!(footerStatus || installerError || needsVersionNotice || showInstallHint);
-  const noticeKind = footerStatus ? (statusSuccess ? "success" : footerStatus === configureFirstNotice ? "info" : "error") : (installerError || needsVersionNotice ? "error" : "info");
+  const showRuntimeHint = page === "config" && kernelVersionMissing && !versionPending && !versionOpen
+    && !footerStatus && !installerError && (!expanded || !!runtimeMessage);
+  const showNotice = !!(showRuntimeHint || footerStatus || installerError || needsVersionNotice || showInstallHint);
+  const noticeKind = footerStatus ? (statusSuccess ? "success" : footerStatus === configureFirstNotice ? "info" : "error") : (installerError || (needsVersionNotice && !showRuntimeHint) ? "error" : "info");
   const closeNotice = () => {
     if (footerStatus) { setStatus(""); setStatusSuccess(false); }
     else if (installerError) setInstallerError("");
@@ -935,6 +969,7 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
                                       {installerLabel}
                                     </button>
                                   )}
+                                  {kernelVersionMissing && expanded && retryButton}
                                   {!isClaude && <button
                                     type="button"
                                     id="change-version"
@@ -1198,7 +1233,12 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
       {!footerStatus && installerError ? <InstallerErrorNotice key={installerError} message={installerError} onClose={closeNotice} /> :
       <StatusNotice visible={showNotice} kind={noticeKind}
         onClose={footerStatus || showInstallHint ? closeNotice : undefined}>
-        {footerStatus || (needsVersionNotice ? (
+        {footerStatus || (showRuntimeHint ? (
+          <>
+            <span>{runtimeMessage || "已检测到桌面版，暂未读到内核版本。"}</span>
+            {!expanded && retryButton}
+          </>
+        ) : needsVersionNotice ? (
           <>
             {versionPending && !versionOpen ? "请完成版本匹配。" : "没有匹配的配置模板。"}{" "}
             <button type="button" className="text-button" onClick={() => setVersionOpen(true)}>选择版本</button>
@@ -1258,6 +1298,9 @@ function ToolApp({ activeTool, setActiveTool, drafts }: { activeTool: Tool; setA
         onClose={closeVersion}
         onMatch={acceptVersionMatch}
         onPending={setVersionPending}
+        onRetryDetection={retryRuntime}
+        retrying={detectingRuntime}
+        runtimeMessage={runtimeMessage}
       />
       <Modal id="backup-preview" titleId="backup-dialog-title"
         descriptionId="backup-preview-note" title="历史配置" size="wide" tall

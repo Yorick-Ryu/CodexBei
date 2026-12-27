@@ -8,12 +8,18 @@ export function VersionPicker({
   onClose,
   onMatch,
   onPending,
+  onRetryDetection,
+  retrying,
+  runtimeMessage,
 }: {
   open: boolean;
   matching: Matching | null;
   onClose: () => void;
   onMatch: (value: Matching) => void;
   onPending: (value: boolean) => void;
+  onRetryDetection: () => void;
+  retrying: boolean;
+  runtimeMessage: string;
 }) {
   const [mode, setMode] = useState("");
   const [kind, setKind] = useState<"cli" | "desktop">("cli");
@@ -34,6 +40,7 @@ export function VersionPicker({
     }
   }, [matching]);
   useEffect(() => () => clearTimeout(timer.current), []);
+  const incompleteDesktop = mode !== "manual" && matching?.installations.find(item => item.kind === "desktop" && !item.runtimeVersion);
   const request = (
     nextMode: string,
     nextKind = kind,
@@ -78,10 +85,11 @@ export function VersionPicker({
   };
   return (
     <Modal id="version-choice" titleId="version-dialog-title" title="选择 ChatGPT 版本"
-      open={open} onClose={onClose} closeLabel="关闭版本选择">
+      open={open} onClose={onClose} closeDisabled={retrying} closeLabel="关闭版本选择">
       <label htmlFor="installation">使用的 ChatGPT</label>
       <Select
         id="installation"
+        disabled={retrying}
         aria-label="使用的 ChatGPT"
         value={mode}
         onChange={(e) => {
@@ -89,7 +97,7 @@ export function VersionPicker({
           request(e.target.value);
         }}
       >
-        {mode === "" && <option value="" disabled>{matching ? "未检测到可用版本" : "正在检测版本…"}</option>}
+        {mode === "" && <option value="" disabled>{incompleteDesktop ? installationLabel(incompleteDesktop) : matching ? "未检测到可用版本" : "正在检测版本…"}</option>}
         {matching?.installations.map((v) => (
           <option key={v.id} value={v.id}>
             {installationLabel(v)}
@@ -149,17 +157,21 @@ export function VersionPicker({
           )}
         </div>
       )}
+      {incompleteDesktop && (
+        <button type="button" className="secondary version-retry" disabled={loading || retrying} onClick={() => { setError(""); onRetryDetection(); }}>
+          {retrying ? "正在重新检测…" : "重新检测"}
+        </button>
+      )}
       <p
         id="version-status"
         role="status"
         className={`version-status ${error ? "error" : ""}`}
       >
-        {error ||
-          (loading
-            ? "正在匹配…"
-            : matching?.needsSelection
-              ? "暂无匹配模板，请选择其他版本。"
-              : "版本已匹配。")}
+        {error || (retrying ? "正在读取桌面版内核版本…"
+          : loading ? "正在匹配…"
+          : incompleteDesktop ? runtimeMessage || "暂未读到桌面版内核版本，请打开 ChatGPT 后重试。"
+          : matching?.needsSelection ? "暂无匹配模板，请选择其他版本。"
+          : "版本已匹配。")}
       </p>
     </Modal>
   );

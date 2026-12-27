@@ -54,6 +54,14 @@ async function fixture(options = {}) {
     window.fixtureOfficialLogin = ${options.officialLogin !== false};
     if (${!!options.cliOnly}) { window.fixtureMatching.installations = window.fixtureMatching.installations.filter(item => item.kind === 'cli'); window.fixtureMatching.selection = { mode: 'installed', id: 'cli' }; window.fixtureMatching.modelClientVersion = '0.153.4'; }
     if (${!!options.noInstallations}) window.fixtureMatching.installations = [];
+    if (${!!options.desktopRuntimePending}) {
+      const desktop = window.fixtureMatching.installations[1];
+      desktop.runtimeVersion = null;
+      window.fixtureMatching.installations = [desktop];
+      if (${!!options.unknownCli}) window.fixtureMatching.installations.unshift({ id: 'cli', kind: 'cli', runtimeVersion: null });
+      window.fixtureMatching.selection = { mode: 'auto' };
+      window.fixtureMatching.modelClientVersion = null;
+    }
     window.fixtureInitialError = ${JSON.stringify(options.initialError || false)};
     mockIPC(async (cmd, args) => {
       window.fixtureCalls.push(cmd);
@@ -176,6 +184,14 @@ async function fixture(options = {}) {
       }
       if (cmd === 'check') {
         (window.fixtureCheckForces ||= []).push(args.force);
+        if (${!!options.desktopRuntimePending} && args.force && args.selection === null) {
+          if (window.fixtureScanError) throw window.fixtureScanError;
+          if (!window.fixtureStillMissing) {
+            window.fixtureMatching.installations.find(item => item.kind === 'desktop').runtimeVersion = '0.154.0';
+            window.fixtureMatching.modelClientVersion = '0.154.0';
+            window.fixtureMatching.selection = { mode: 'installed', id: 'desktop' };
+          }
+        }
         if (args.selection && window.fixtureVersionDelay) await new Promise(resolve => setTimeout(resolve, window.fixtureVersionDelay));
         if (args.selection?.mode === 'manual') { if (!/^\\d+\\.\\d+\\.\\d+$/.test(args.selection.runtimeVersion)) throw args.selection.kind === 'cli' ? '请输入有效的 Codex CLI 版本。' : '请输入有效的内核版本及应用版本。'; window.fixtureMatching.modelClientVersion = args.selection.runtimeVersion; }
         if (args.selection) window.fixtureMatching.selection = args.selection;
@@ -1134,6 +1150,63 @@ test('React: saved third-party Codex gateways default to BeiAPI and retain the s
       assert.equal(await f.page.locator('#key').inputValue(), savedKey);
     } finally { await f.close(); }
   }
+});
+
+test('React: incomplete desktop detection can be retried from the collapsed form after failure', async () => {
+  const f = await fixture({ desktopRuntimePending: true, platform: 'windows' }); const { page } = f;
+  page.setDefaultTimeout(6000);
+  try {
+    await page.setViewportSize({ width: 460, height: 460 });
+    const retry = page.locator('#status').getByRole('button', { name: '重新检测' });
+    await retry.waitFor();
+    await page.locator('#key').fill('unsaved-fixture');
+    await page.screenshot({ path: path.join(output, 'runtime-retry.png') });
+    await page.evaluate(() => { window.fixtureScanError = '检测失败，请重试。'; });
+    await retry.click();
+    await page.locator('#status').filter({ hasText: '检测失败' }).waitFor();
+    await page.evaluate(() => { window.fixtureScanError = ''; window.fixtureStillMissing = true; });
+    await retry.click();
+    await page.locator('#status').filter({ hasText: '仍未读到' }).waitFor();
+    await page.evaluate(() => { window.fixtureStillMissing = false; window.fixtureHoldCheck = true; });
+    await retry.click();
+    await page.waitForFunction(() => !!window.fixtureReleaseCheck);
+    assert.equal(await page.locator('#status button').isDisabled(), true);
+    await page.evaluate(() => window.fixtureReleaseCheck());
+    await page.locator('#status').filter({ hasText: '已检测到内核 0.154.0' }).waitFor();
+    assert.equal(await page.locator('#key').inputValue(), 'unsaved-fixture');
+    assert.deepEqual(await page.evaluate(() => window.fixtureCheckForces), [false, true, true, true]);
+    assert.equal(await page.evaluate(() => window.fixtureCalls.some(c => ['configure', 'restart_chatgpt'].includes(c))), false);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: config page can retry a missing desktop kernel even when the CLI version is unknown', async () => {
+  const f = await fixture({ desktopRuntimePending: true, unknownCli: true, platform: 'windows' }); const { page } = f;
+  try {
+    await page.locator('#toggle-settings').click();
+    const retry = page.getByRole('button', { name: '重新检测', exact: true });
+    await retry.click();
+    await page.waitForFunction(() => document.getElementById('version-info')?.textContent.includes('内核 0.154.0'));
+    assert.deepEqual(await page.evaluate(() => window.fixtureCheckForces), [false, true]);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('React: version picker can retry a desktop kernel detected after first launch', async () => {
+  const f = await fixture({ desktopRuntimePending: true, platform: 'windows' }); const { page } = f;
+  try {
+    await page.locator('#toggle-settings').click();
+    await page.locator('#change-version').click();
+    assert.match(await page.locator('#version-status').innerText(), /暂未读到/);
+    await page.screenshot({ path: path.join(output, 'runtime-retry-dialog.png') });
+    const retry = page.locator('#version-choice').getByRole('button', { name: '重新检测', exact: true });
+    await retry.click();
+    await retry.waitFor({ state: 'hidden' });
+    await page.locator('#installation').click();
+    assert.match(await page.getByTestId('select-option-desktop').textContent(), /桌面版 26\.901\.51231 · 内核 0\.154\.0/);
+    assert.deepEqual(await page.evaluate(() => window.fixtureCheckForces), [false, true]);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
 });
 
 test('React: manual version matching blocks writes until valid, template activation updates preview', async () => {

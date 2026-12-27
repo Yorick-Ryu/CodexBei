@@ -14,7 +14,7 @@
         "Resources/Assets.car": "../build/macos-icon/Assets.car",
         "Resources/CodexBei.icns": "../build/macos-icon/CodexBei.icns"
       },
-      "bundleVersion": "0.2.11"
+      "bundleVersion": "0.2.12"
     }
   }
 }

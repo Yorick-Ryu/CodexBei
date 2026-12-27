@@ -526,7 +526,14 @@ impl Detector {
     }
 
     fn needs_detection(&self, selection: Option<&Selection>, force: bool) -> bool {
-        !self.detected || (force && selection.is_none() && self.installations.is_empty())
+        !self.detected
+            || (force
+                && selection.is_none()
+                && (self.installations.is_empty()
+                    || self
+                        .installations
+                        .iter()
+                        .any(|item| item.kind == "desktop" && item.runtime_version.is_none())))
     }
 
     fn accept_detection(&mut self, installations: Vec<Installation>) -> bool {
@@ -666,12 +673,37 @@ mod tests {
         assert_eq!(found, vec![binary]);
     }
     #[test]
-    fn detector_only_rechecks_while_no_application_is_installed() {
+    fn forced_check_rescans_empty_or_incomplete_desktop_installations() {
         let mut detector = Detector::default();
         assert!(detector.needs_detection(None, false));
         detector.accept_detection(vec![]);
         assert!(detector.needs_detection(None, true));
         assert!(!detector.needs_detection(None, false));
+        detector.accept_detection(vec![Installation {
+            id: "desktop".into(),
+            kind: "desktop".into(),
+            runtime_version: None,
+            app_version: Some("26.901.51231".into()),
+        }]);
+        assert!(detector.needs_detection(None, true));
+        assert!(!detector.needs_detection(None, false));
+        assert!(!detector.needs_detection(
+            Some(&Selection::Installed {
+                id: "desktop".into()
+            }),
+            true
+        ));
+        assert!(!detector.select_version(None).unwrap());
+        assert_eq!(client_version(&detector.targets().unwrap()), None);
+        let mut ready = detector.installations.clone();
+        ready[0].runtime_version = Some("0.154.0".into());
+        detector.accept_detection(ready);
+        assert!(detector.select_version(None).unwrap());
+        assert_eq!(
+            client_version(&detector.targets().unwrap()).as_deref(),
+            Some("0.154.0")
+        );
+        assert!(!detector.needs_detection(None, true));
         for kind in ["cli", "desktop"] {
             detector.accept_detection(vec![Installation {
                 id: kind.into(),
